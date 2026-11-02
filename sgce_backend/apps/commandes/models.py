@@ -312,48 +312,28 @@ class Devis(models.Model):
                     remarque=remarques.get(composant_id, ""),
                 )
             )
-        LigneDevis.objects.bulk_create(lignes)
+        # Correction : le backend Oracle ne renseigne PAS les clés primaires
+        # après un bulk_create (vérifié par sonde sur la base réelle :
+        # pk = [None, None] alors que les lignes sont bien insérées). Comme
+        # LigneMatiereDevis et LigneOperationDevis sont rattachées à LigneDevis
+        # par une FK, Django refusait ensuite l'insertion (« unsaved related
+        # object 'ligne_devis' ») : la création d'un devis catalogue partait en
+        # erreur 500 APRÈS l'insertion des LigneDevis, laissant un devis sans
+        # détail matière/opération — donc RG39 vide, et à terme un dossier de
+        # fabrication sans étape ni réservation. Le nombre de lignes est égal
+        # au nombre de composants du produit (quelques lignes) : insertion
+        # ligne par ligne, seule méthode qui garantit les clés sur Oracle.
+        for ligne in lignes:
+            ligne.save()
 
         # RG39 : copie du detail matiere/operation, composant par composant,
         # depuis la nomenclature et la gamme catalogue.
         lignes_matiere_a_creer = []
         lignes_operation_a_creer = []
         for ligne_devis in lignes:
-            composant = ligne_devis.composant
-            for ligne_matiere in composant.lignes_matiere_premiere.select_related("article").all():
-                if ligne_matiere.type_charge == ligne_matiere.TypeCharge.FIXE:
-                    quantite_estimee = ligne_matiere.quantite_unitaire
-                else:
-                    quantite_estimee = ligne_matiere.quantite_unitaire * quantite
-                cout_estime = quantite_estimee * (ligne_matiere.article.cout_unitaire or 0)
-                lignes_matiere_a_creer.append(
-                    LigneMatiereDevis(
-                        ligne_devis=ligne_devis,
-                        article=ligne_matiere.article,
-                        quantite_estimee=quantite_estimee,
-                        unite=getattr(ligne_matiere, "unite", "") or "",
-                        cout_estime=cout_estime,
-                    )
-                )
-
-            for rang, ligne_operation in enumerate(
-                composant.lignes_operation.select_related("poste").all(), start=1
-            ):
-                if ligne_operation.type_charge == ligne_operation.TypeCharge.FIXE:
-                    temps_estime = ligne_operation.temps_unitaire
-                else:
-                    temps_estime = ligne_operation.temps_unitaire * quantite
-                cout_horaire = ligne_operation.poste.cout_horaire or 0
-                cout_estime = (temps_estime / 60) * cout_horaire
-                lignes_operation_a_creer.append(
-                    LigneOperationDevis(
-                        ligne_devis=ligne_devis,
-                        poste=ligne_operation.poste,
-                        ordre_execution=rang,
-                        temps_estime=temps_estime,
-                        cout_estime=cout_estime,
-                    )
-                )
+            matieres, operations = self._details_catalogue_pour_ligne(ligne_devis, quantite)
+            lignes_matiere_a_creer.extend(matieres)
+            lignes_operation_a_creer.extend(operations)
 
         if lignes_matiere_a_creer:
             LigneMatiereDevis.objects.bulk_create(lignes_matiere_a_creer)
@@ -364,6 +344,141 @@ class Devis(models.Model):
         self.save(update_fields=["prix_revient"])
 
         return lignes
+
+    @staticmethod
+    def _details_catalogue_pour_ligne(ligne_devis, quantite):
+        """
+        Construit (sans les enregistrer) les LigneMatiereDevis et
+        LigneOperationDevis d'une ligne de devis, par copie de la nomenclature
+        et de la gamme du composant catalogue (RG39).
+
+        Charges FIXES : valeur unitaire reprise telle quelle, la charge n'est
+        pas proportionnelle a la quantite commandee. Charges VARIABLES :
+        multipliees par la quantite commandee.
+
+        Methode separee de `generer_lignes_devis` pour que la commande de
+        reparation des devis historiques (`reparer_devis_historiques`) recopie
+        exactement la meme arithmetique : un devis valide ne peut plus etre
+        modifie via l'API (RG16), sa reparation ne doit donc pas pouvoir
+        produire un chiffrage different de celui de la creation normale.
+
+        Retourne (lignes_matiere, lignes_operation) — vides si le composant ne
+        comporte ni nomenclature ni gamme.
+        """
+        composant = ligne_devis.composant
+
+        lignes_matiere = []
+        for ligne_matiere in composant.lignes_matiere_premiere.select_related("article").all():
+            if ligne_matiere.type_charge == ligne_matiere.TypeCharge.FIXE:
+                quantite_estimee = ligne_matiere.quantite_unitaire
+            else:
+                quantite_estimee = ligne_matiere.quantite_unitaire * quantite
+            cout_estime = quantite_estimee * (ligne_matiere.article.cout_unitaire or 0)
+            lignes_matiere.append(
+                LigneMatiereDevis(
+                    ligne_devis=ligne_devis,
+                    article=ligne_matiere.article,
+                    quantite_estimee=quantite_estimee,
+                    unite=getattr(ligne_matiere, "unite", "") or "",
+                    cout_estime=cout_estime,
+                )
+            )
+
+        lignes_operation = []
+        for rang, ligne_operation in enumerate(
+            composant.lignes_operation.select_related("poste").all(), start=1
+        ):
+            if ligne_operation.type_charge == ligne_operation.TypeCharge.FIXE:
+                temps_estime = ligne_operation.temps_unitaire
+            else:
+                temps_estime = ligne_operation.temps_unitaire * quantite
+            cout_horaire = ligne_operation.poste.cout_horaire or 0
+            cout_estime = (temps_estime / 60) * cout_horaire
+            lignes_operation.append(
+                LigneOperationDevis(
+                    ligne_devis=ligne_devis,
+                    poste=ligne_operation.poste,
+                    ordre_execution=rang,
+                    temps_estime=temps_estime,
+                    cout_estime=cout_estime,
+                )
+            )
+
+        return lignes_matiere, lignes_operation
+
+    def completer_detail_catalogue(self):
+        """
+        Repare, sans rien detruire, le detail RG39 d'un devis instancie depuis
+        le catalogue (cas des devis crees avant le correctif du 500 a la
+        creation d'un devis catalogue).
+
+        `generer_lignes_devis()` remplace TOUTES les lignes : elle ne peut pas
+        etre appelee sur un devis deja valide, car les LigneDevis pourraient
+        deja etre referencees par des ExecutionOperation (on_delete=PROTECT) et
+        les remarques techniques (RG30) saisies par l'Agent SDO seraient perdues.
+        Cette methode ne fait que COMPLETER les lignes dont le detail est absent,
+        et realigne au passage les couts en tete de ligne, que LigneDevis
+        definit comme la somme de son detail (invariant documente RG39).
+
+        Retourne un dict pour le rapport : nombre de lignes completees, lignes
+        matiere et operation ajoutees, tetes de ligne realignees, composants
+        depourvus de nomenclature et de gamme (la, aucune reparation mecanique
+        n'est possible : c'est une donnee maitre a saisir dans le catalogue),
+        et le prix de revient resultants.
+        """
+        resultat = {
+            "lignes_traitees": 0,
+            "matieres_ajoutees": 0,
+            "operations_ajoutees": 0,
+            "tetes_realinees": 0,
+            "composants_vides": [],
+            "prix_revient": self.prix_revient,
+        }
+
+        if not self.produit_catalogue_id:
+            # Devis hors catalogue : le previsionnel est saisi a la main, il n'y
+            # a pas de nomenclature a recopier.
+            return resultat
+
+        quantite = self.commande.quantite
+        for ligne_devis in self.lignes_devis.select_related("composant").all():
+            if (
+                ligne_devis.lignes_matiere.exists()
+                or ligne_devis.lignes_operation.exists()
+            ):
+                continue
+
+            matieres, operations = self._details_catalogue_pour_ligne(ligne_devis, quantite)
+            if not matieres and not operations:
+                resultat["composants_vides"].append(ligne_devis.composant.designation)
+                continue
+
+            if matieres:
+                LigneMatiereDevis.objects.bulk_create(matieres)
+                resultat["matieres_ajoutees"] += len(matieres)
+            if operations:
+                LigneOperationDevis.objects.bulk_create(operations)
+                resultat["operations_ajoutees"] += len(operations)
+
+            # Realignement de la tete de ligne sur la somme du detail recopie.
+            somme_matiere = sum((m.cout_estime for m in matieres), Decimal("0"))
+            somme_operation = sum((o.cout_estime for o in operations), Decimal("0"))
+            if (
+                (ligne_devis.cout_matiere_estime or 0) != somme_matiere
+                or (ligne_devis.cout_operation_estime or 0) != somme_operation
+            ):
+                ligne_devis.cout_matiere_estime = somme_matiere
+                ligne_devis.cout_operation_estime = somme_operation
+                ligne_devis.save(update_fields=["cout_matiere_estime", "cout_operation_estime"])
+                resultat["tetes_realinees"] += 1
+
+            resultat["lignes_traitees"] += 1
+
+        if resultat["matieres_ajoutees"] or resultat["operations_ajoutees"]:
+            self.recalculer_et_sauvegarder_prix_revient()
+
+        resultat["prix_revient"] = self.prix_revient
+        return resultat
 
 
 class OptionDevis(models.Model):
@@ -615,6 +730,19 @@ class DossierFabrication(models.Model):
             annee = timezone.now().year
             compteur = SequenceCounter.prochain(f"DOS-{annee}")
             self.numero_dossier = f"DOS-{annee}-{compteur:04d}"
+
+        # P2 : date_cloture etait un champ purement decoratif — aucune vue ne le
+        # renseignait, si bien que la trace de fin de fabrication (RG12/RG13)
+        # restait vide alors meme que le dossier passait a TERMINE. Elle est
+        # desormais posee automatiquement a la cloture, et retiree si le dossier
+        # est rouvert (un dossier non termine ne doit pas afficher de date de
+        # cloture). Le champ reste en lecture seule dans l'API.
+        if self.statut_production == self.Statut.TERMINE:
+            if not self.date_cloture:
+                self.date_cloture = timezone.now()
+        elif self.date_cloture:
+            self.date_cloture = None
+
         super().save(*args, **kwargs)
 
 
@@ -817,6 +945,11 @@ class MouvementStock(models.Model):
         ENTREE = "ENTREE", "Entrée"
         SORTIE = "SORTIE", "Sortie"
         RESERVATION = "RESERVATION", "Réservation"
+        # P2 : `delete()` est volontairement interdit (« utilisez un mouvement
+        # inverse »). LIBERATION est exactement ce mouvement inverse d'une
+        # reservation : il est utilise quand une commande est annulee apres
+        # validation du devis, pour ne pas bloquer indefiniment le stock.
+        LIBERATION = "LIBERATION", "Libération"
 
     article = models.ForeignKey(Article, on_delete=models.PROTECT, related_name="mouvements")
     dossier = models.ForeignKey(
@@ -892,6 +1025,11 @@ class MouvementStock(models.Model):
                 quantite_couverte_par_reservation = min(self.quantite, reservation_restante)
                 quantite_hors_reservation = self.quantite - quantite_couverte_par_reservation
 
+                # Expose au signal de notification (RG18) : une sortie couverte
+                # par la reservation du dossier ne reduit PAS le stock disponible.
+                # Sans cette information, le signal calculait une baisse fictive.
+                self._quantite_hors_reservation = quantite_hors_reservation
+
                 if quantite_hors_reservation > disponible:
                     raise ValidationError(
                         "Quantité disponible insuffisante pour cette sortie (RG11)."
@@ -905,6 +1043,18 @@ class MouvementStock(models.Model):
             elif self.type_mouvement == self.TypeMouvement.ENTREE:
                 Article.objects.filter(pk=article.pk).update(
                     quantite_stock=F("quantite_stock") + self.quantite
+                )
+
+            elif self.type_mouvement == self.TypeMouvement.LIBERATION:
+                # Mouvement inverse d'une reservation : on rend du stock
+                # disponible sans toucher au stock physique. La quantite liberee
+                # ne peut jamais depasser ce qui est reellement reserve.
+                if self.quantite > article.quantite_reservee:
+                    raise ValidationError(
+                        "Quantité à libérer supérieure aux quantités réservées sur cet article."
+                    )
+                Article.objects.filter(pk=article.pk).update(
+                    quantite_reservee=F("quantite_reservee") - self.quantite
                 )
 
             super().save(*args, **kwargs)

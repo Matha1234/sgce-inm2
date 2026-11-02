@@ -16,23 +16,19 @@ import PaginationBar from "../components/common/PaginationBar";
 import BoutonExport from "../components/common/BoutonExport";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 
 function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees?.results || [];
 }
 
-function formaterMontant(v) {
-  if (v == null || v === "") return "—";
-  return `${Number(v).toLocaleString("fr-FR")} Ar`;
-}
-
-function formaterDate(v) {
-  if (!v) return "—";
-  return new Date(v).toLocaleDateString("fr-FR");
-}
-
 export default function DevisListPage() {
   const navigate = useNavigate();
+  const { t, locale } = useLangue();
+  // Formatage du montant et de la date selon la langue affichée.
+  const formaterMontant = (v) => (v == null || v === "" ? VALEUR_VIDE : `${formaterNombre(v, locale)} Ar`);
+  const formaterDate = (v) => (v ? new Date(v).toLocaleDateString(locale) : VALEUR_VIDE);
   const [devis, setDevis] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
@@ -50,7 +46,7 @@ export default function DevisListPage() {
     }
     listerDevis(params)
       .then((d) => setDevis(normaliser(d)))
-      .catch(() => setErreur("Impossible de charger les devis."))
+      .catch(() => setErreur(t("devis.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -66,11 +62,11 @@ export default function DevisListPage() {
         String(d.id),
         String(d.commande ?? ""),
         d.estimation_ia?.version_modele,
-        d.valide ? "validé" : "brouillon",
+        d.valide ? t("devis.valide") : t("devis.brouillon"),
       ];
       return champs.some((c) => c && String(c).toLowerCase().includes(q));
     });
-  }, [devis, recherche]);
+  }, [devis, recherche, t]);
 
   const { cleTri, directionTri, gererTri, donneesTriees } = useTriTableau(devisFiltres);
   const devisPaginees = useMemo(
@@ -85,8 +81,8 @@ export default function DevisListPage() {
     <Box>
       <PageHeader
         icone={<RequestQuoteIcon />}
-        titre="Devis"
-        sousTitre="Liste de tous les devis — consultation, validation et estimation IA (RG4, RG16)."
+        titre={t("devis.titre")}
+        sousTitre={t("devis.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -110,14 +106,14 @@ export default function DevisListPage() {
             setRecherche(e.target.value);
             setPage(0);
           }}
-          placeholder="Rechercher (n° devis, commande, statut…)"
+          placeholder={t("devis.recherche")}
           largeur={360}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }}
         />
         <TextField
           select
           size="small"
-          label="Statut"
+          label={t("devis.statut")}
           value={filtreValide}
           onChange={(e) => {
             setFiltreValide(e.target.value);
@@ -125,29 +121,29 @@ export default function DevisListPage() {
           }}
           sx={{ minWidth: 140 }}
         >
-          <MenuItem value="">Tous</MenuItem>
-          <MenuItem value="false">Non validés</MenuItem>
-          <MenuItem value="true">Validés</MenuItem>
+          <MenuItem value="">{t("commun.tous")}</MenuItem>
+          <MenuItem value="false">{t("devis.filtreNonValides")}</MenuItem>
+          <MenuItem value="true">{t("devis.filtreValides")}</MenuItem>
         </TextField>
         <BoutonExport
-          libelle="Exporter"
+          libelle={t("devis.exporter")}
           taille="small"
           surPdf={async () => {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Devis_${Date.now()}.pdf`,
-              titre: "Liste des devis",
+              titre: t("devis.listeTitre"),
               sousTitre: filtreValide
-                ? `Filtre : ${filtreValide === "true" ? "Validés" : "Non validés"}`
+                ? t("devis.filtre", { filtre: filtreValide === "true" ? t("devis.filtreValides") : t("devis.filtreNonValides") })
                 : "",
-              meta: e.metaEdition(devisFiltres.length),
+              meta: e.metaEdition(devisFiltres.length, t("devis.document"), t, locale),
               colonnes: [
-                e.colonnePerso("ID", (d) => d.id),
-                e.colonnePerso("Commande", (d) => d.commande),
-                e.colonnePerso("Prix revient", (d) => formaterMontant(d.prix_revient), "right"),
-                e.colonnePerso("Prix vente", (d) => formaterMontant(d.prix_vente), "right"),
-                e.colonnePerso("Validé", (d) => (d.valide ? "Oui" : "Non")),
-                e.colonnePerso("Date", (d) => formaterDate(d.date_devis)),
+                e.colonnePerso(t("devis.colonnes.id"), (d) => d.id),
+                e.colonnePerso(t("devis.colonnes.commande"), (d) => d.commande),
+                e.colonnePerso(t("devis.colonnes.prixRevient"), (d) => formaterMontant(d.prix_revient), "right"),
+                e.colonnePerso(t("devis.colonnes.prixVente"), (d) => formaterMontant(d.prix_vente), "right"),
+                e.colonnePerso(t("devis.colonnes.statut"), (d) => (d.valide ? t("devis.valide") : t("devis.brouillon"))),
+                e.colonnePerso(t("devis.colonnes.date"), (d) => formaterDate(d.date_devis)),
               ],
               lignes: devisFiltres,
             });
@@ -157,16 +153,16 @@ export default function DevisListPage() {
             await e.exporterExcel({
               fichier: `Devis_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Devis",
-                titre: "Liste des devis",
-                meta: e.metaEdition(devisFiltres.length),
+                nom: t("devis.nomFeuille"),
+                titre: t("devis.listeTitre"),
+                meta: e.metaEdition(devisFiltres.length, t("devis.document"), t, locale),
                 colonnes: [
-                  e.colonnePerso("ID", (d) => d.id),
-                  e.colonnePerso("Commande", (d) => d.commande),
-                  e.colonnePerso("Prix revient", (d) => formaterMontant(d.prix_revient), "right"),
-                  e.colonnePerso("Prix vente", (d) => formaterMontant(d.prix_vente), "right"),
-                  e.colonnePerso("Validé", (d) => (d.valide ? "Oui" : "Non")),
-                  e.colonnePerso("Date", (d) => formaterDate(d.date_devis)),
+                  e.colonnePerso(t("devis.colonnes.id"), (d) => d.id),
+                  e.colonnePerso(t("devis.colonnes.commande"), (d) => d.commande),
+                  e.colonnePerso(t("devis.colonnes.prixRevient"), (d) => formaterMontant(d.prix_revient), "right"),
+                  e.colonnePerso(t("devis.colonnes.prixVente"), (d) => formaterMontant(d.prix_vente), "right"),
+                  e.colonnePerso(t("devis.colonnes.statut"), (d) => (d.valide ? t("devis.valide") : t("devis.brouillon"))),
+                  e.colonnePerso(t("devis.colonnes.date"), (d) => formaterDate(d.date_devis)),
                 ],
                 lignes: devisFiltres,
               }],
@@ -182,29 +178,29 @@ export default function DevisListPage() {
       ) : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
           <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
-            <Table stickyHeader size="small">
+            <Table stickyHeader size="small" sx={{ tableLayout: "fixed", width: "100%", "& .MuiTableCell-head": { whiteSpace: "normal", wordBreak: "break-word" } }}>
               <TableHead>
                 <TableRow>
-                  <EnTeteTriable cle="id" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    N° Devis
+                  <EnTeteTriable cle="id" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 70 }}>
+                    {t("devis.colonnes.id")}
                   </EnTeteTriable>
-                  <EnTeteTriable cle="commande" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Commande
+                  <EnTeteTriable cle="commande" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 90 }}>
+                    {t("devis.colonnes.commande")}
                   </EnTeteTriable>
-                  <EnTeteTriable cle="prix_revient" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Prix de revient
+                  <EnTeteTriable cle="prix_revient" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 110 }}>
+                    {t("devis.colonnes.prixRevient")}
                   </EnTeteTriable>
-                  <EnTeteTriable cle="prix_vente" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Prix de vente
+                  <EnTeteTriable cle="prix_vente" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 110 }}>
+                    {t("devis.colonnes.prixVente")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>Estimation IA</TableCell>
-                  <EnTeteTriable cle="valide" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Statut
+                  <TableCell align="center" sx={{ ...STYLE_EN_TETE, width: 110 }}>{t("devis.colonnes.estimation")}</TableCell>
+                  <EnTeteTriable cle="valide" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 90 }}>
+                    {t("devis.colonnes.statut")}
                   </EnTeteTriable>
-                  <EnTeteTriable cle="date_devis" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Date
+                  <EnTeteTriable cle="date_devis" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri} sx={{ width: 100 }}>
+                    {t("devis.colonnes.date")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={{ ...STYLE_EN_TETE, width: 80 }}>Action</TableCell>
+                  <TableCell align="center" sx={{ ...STYLE_EN_TETE, width: 80 }}>{t("devis.colonnes.action")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -266,19 +262,19 @@ export default function DevisListPage() {
                           textTransform: "none",
                         }}
                       >
-                        {d.valide ? "Validé" : "Brouillon"}
+                        {d.valide ? t("devis.valide") : t("devis.brouillon")}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">{formaterDate(d.date_devis)}</TableCell>
                     <TableCell align="center">
-                      <Tooltip title="Voir le détail">
+                      <Tooltip title={t("devis.tooltipVoir")}>
                         <Button
                           size="small"
                           startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 16 }} />}
                           onClick={() => navigate(`/devis/${d.id}`)}
                           sx={{ textTransform: "none" }}
                         >
-                          Détail
+                          {t("devis.detail")}
                         </Button>
                       </Tooltip>
                     </TableCell>
@@ -288,8 +284,8 @@ export default function DevisListPage() {
                   <TableRow>
                     <TableCell colSpan={8} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreValide
-                        ? "Aucun devis ne correspond aux critères."
-                        : "Aucun devis enregistré pour le moment."}
+                        ? t("devis.videFiltres")
+                        : t("devis.vide")}
                     </TableCell>
                   </TableRow>
                 )}

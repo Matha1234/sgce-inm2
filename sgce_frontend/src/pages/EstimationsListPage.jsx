@@ -5,10 +5,16 @@ import {
   TextField, Tooltip, Typography,
 } from "@mui/material";
 import PsychologyIcon from "@mui/icons-material/Psychology";
+import CalculateOutlinedIcon from "@mui/icons-material/CalculateOutlined";
+import ModelTrainingIcon from "@mui/icons-material/ModelTraining";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import { useNavigate } from "react-router-dom";
+import { useSelector } from "react-redux";
 
-import { listerEstimations } from "../api/iaApi";
+import { entrainerModele, estimerCout, listerEstimations } from "../api/iaApi";
+import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
 import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
@@ -21,14 +27,14 @@ function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees?.results || [];
 }
 
-function formaterMontant(v) {
-  if (v == null || v === "") return "—";
-  return `${Number(v).toLocaleString("fr-FR")} Ar`;
+function formaterMontant(v, locale) {
+  if (v == null || v === "") return VALEUR_VIDE;
+  return `${formaterNombre(v, locale)} Ar`;
 }
 
-function formaterDate(v) {
-  if (!v) return "—";
-  return new Date(v).toLocaleString("fr-FR", {
+function formaterDateHeureEstimation(v, locale) {
+  if (!v) return VALEUR_VIDE;
+  return new Date(v).toLocaleString(locale || "fr-FR", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -37,6 +43,8 @@ function formaterDate(v) {
   });
 }
 
+// Libellés français de référence des méthodes d'estimation : repli uniquement
+// quand un code n'est pas encore dans le dictionnaire (tRef).
 const LIBELLES_METHODE = {
   XGBOOST: "XGBoost",
   HEURISTIQUE: "Heuristique",
@@ -44,6 +52,10 @@ const LIBELLES_METHODE = {
 
 export default function EstimationsListPage() {
   const navigate = useNavigate();
+  const { t, tRef, locale } = useLangue();
+  const { utilisateur } = useSelector((state) => state.auth);
+  const { afficherSucces } = useNotifier();
+  const estAdmin = utilisateur?.role === "ADMIN";
   const [estimations, setEstimations] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
@@ -52,6 +64,60 @@ export default function EstimationsListPage() {
   const [page, setPage] = useState(0);
   const [surPage, setSurPage] = useState(5);
 
+  // P3.7 : `estimerCout` (POST /api/ia/estimer/, Agent SDO + Admin) et
+  // `entrainerModele` (POST /api/ia/entrainer/, Admin seul) n'étaient appelés
+  // nulle part : l'estimation à la volée (RG20) et le réentraînement du
+  // modèle XGBoost sur l'historique restaient inaccessibles depuis l'interface.
+  const [simulation, setSimulation] = useState({ type_document: "AUTRE", quantite: "100", atelier: "SPA" });
+  const [resultatSimulation, setResultatSimulation] = useState(null);
+  const [erreurSimulation, setErreurSimulation] = useState("");
+  const [enCoursSimulation, setEnCoursSimulation] = useState(false);
+
+  const [resultatReentrainement, setResultatReentrainement] = useState(null);
+  const [erreurReentrainement, setErreurReentrainement] = useState("");
+  const [enCoursReentrainement, setEnCoursReentrainement] = useState(false);
+
+  const gererEstimationVolée = async (evenement) => {
+    evenement.preventDefault();
+    if (!simulation.quantite || Number(simulation.quantite) < 1) {
+      setErreurSimulation(t("estimations.simulation.erreurQuantite"));
+      return;
+    }
+    setErreurSimulation("");
+    setResultatSimulation(null);
+    setEnCoursSimulation(true);
+    try {
+      const r = await estimerCout({
+        type_document: simulation.type_document,
+        quantite: Number(simulation.quantite),
+        atelier: simulation.atelier,
+      });
+      setResultatSimulation(r);
+    } catch {
+      setErreurSimulation(t("estimations.simulation.erreur"));
+    } finally {
+      setEnCoursSimulation(false);
+    }
+  };
+
+  const gererReentrainement = async () => {
+    setErreurReentrainement("");
+    setResultatReentrainement(null);
+    setEnCoursReentrainement(true);
+    try {
+      const r = await entrainerModele();
+      setResultatReentrainement(r);
+      if (r.entraine) {
+        afficherSucces(t("estimations.reentrainement.succes", { n: r.nb_exemples }));
+        charger();
+      }
+    } catch {
+      setErreurReentrainement(t("estimations.reentrainement.erreur"));
+    } finally {
+      setEnCoursReentrainement(false);
+    }
+  };
+
   const charger = () => {
     setChargement(true);
     setErreur("");
@@ -59,7 +125,7 @@ export default function EstimationsListPage() {
     if (filtreMethode) params.methode = filtreMethode;
     listerEstimations(params)
       .then((d) => setEstimations(normaliser(d)))
-      .catch(() => setErreur("Impossible de charger les estimations IA."))
+      .catch(() => setErreur(t("estimations.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -99,8 +165,8 @@ export default function EstimationsListPage() {
     <Box>
       <PageHeader
         icone={<PsychologyIcon />}
-        titre="Estimation IA"
-        sousTitre="Estimations intelligentes des coûts liées aux devis (RG4, RG20)."
+        titre={t("estimations.titre")}
+        sousTitre={t("estimations.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -111,6 +177,151 @@ export default function EstimationsListPage() {
           {erreur}
         </Alert>
       )}
+
+      {/* P3.7 : estimation à la volée + réentraînement (Admin). */}
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ mb: 2 }} alignItems="stretch">
+        <Paper variant="outlined" component="form" onSubmit={gererEstimationVolée} sx={{ flex: 2, borderRadius: 2, p: 2 }}>
+          <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+            <CalculateOutlinedIcon fontSize="small" color="primary" />
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              {t("estimations.simulation.titre")}
+            </Typography>
+          </Stack>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
+            <TextField
+              select
+              size="small"
+              label={t("commandes.form.typeDocument")}
+              value={simulation.type_document}
+              onChange={(e) => setSimulation((s) => ({ ...s, type_document: e.target.value }))}
+              sx={{ minWidth: 200, flex: 2 }}
+            >
+              {[
+                "JOURNAL_OFFICIEL", "BULLETIN_ANNONCES", "FORMULAIRE_ADMINISTRATIF",
+                "CACHET_ADMINISTRATIF", "DOCUMENT_FIDUCIAIRE", "AUTRE",
+              ].map((code) => (
+                <MenuItem key={code} value={code}>{t(`commandes.form.typesDocument.${code}`)}</MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              size="small"
+              type="number"
+              label={t("commandes.form.quantite")}
+              value={simulation.quantite}
+              onChange={(e) => setSimulation((s) => ({ ...s, quantite: e.target.value }))}
+              slotProps={{ htmlInput: { min: 1 } }}
+              sx={{ width: { xs: "100%", sm: 120 } }}
+            />
+            <TextField
+              select
+              size="small"
+              label={t("commandes.form.atelierPrevisionnel")}
+              value={simulation.atelier}
+              onChange={(e) => setSimulation((s) => ({ ...s, atelier: e.target.value }))}
+              sx={{ minWidth: 110 }}
+            >
+              {["SPA", "SPB"].map((code) => (
+                <MenuItem key={code} value={code}>{code}</MenuItem>
+              ))}
+            </TextField>
+            <Button
+              type="submit"
+              variant="contained"
+              size="small"
+              disabled={enCoursSimulation}
+              sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
+            >
+              {t("estimations.simulation.bouton")}
+            </Button>
+          </Stack>
+          {erreurSimulation && (
+            <Alert severity="error" sx={{ mt: 1.5 }}>{erreurSimulation}</Alert>
+          )}
+          {resultatSimulation && (
+            <Stack
+              direction="row"
+              spacing={2}
+              flexWrap="useFlexGap"
+              useFlexGap
+              sx={{
+                mt: 1.5, p: 1.25, borderRadius: 1,
+                bgcolor: (th) => th.palette.action.hover,
+              }}
+            >
+              <Box>
+                <Typography variant="caption" color="text.secondary">{t("estimations.simulation.prix")}</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {formaterMontant(resultatSimulation.prix_predit, locale)}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">{t("estimations.colonnes.duree")}</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {t("estimations.jours", { n: resultatSimulation.duree_predite, s: resultatSimulation.duree_predite > 1 ? "s" : "" })}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">{t("estimations.colonnes.methode")}</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {tRef("methodesEstimation", resultatSimulation.methode, LIBELLES_METHODE)}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">{t("estimations.colonnes.score")}</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {t("estimations.pourcent", { n: resultatSimulation.score_confiance })}
+                </Typography>
+              </Box>
+              <Box>
+                <Typography variant="caption" color="text.secondary">{t("estimations.simulation.version")}</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {resultatSimulation.version_modele || VALEUR_VIDE}
+                </Typography>
+              </Box>
+            </Stack>
+          )}
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+            {t("estimations.simulation.aide")}
+          </Typography>
+        </Paper>
+
+        {estAdmin && (
+          <Paper variant="outlined" sx={{ flex: 1, borderRadius: 2, p: 2 }}>
+            <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+              <ModelTrainingIcon fontSize="small" color="secondary" />
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                {t("estimations.reentrainement.titre")}
+              </Typography>
+            </Stack>
+            <Button
+              variant="outlined"
+              size="small"
+              color="secondary"
+              disabled={enCoursReentrainement}
+              onClick={gererReentrainement}
+              startIcon={enCoursReentrainement ? <CircularProgress size={14} /> : undefined}
+            >
+              {t("estimations.reentrainement.bouton")}
+            </Button>
+            {erreurReentrainement && (
+              <Alert severity="error" sx={{ mt: 1.5 }}>{erreurReentrainement}</Alert>
+            )}
+            {resultatReentrainement && (
+              <Alert severity={resultatReentrainement.entraine ? "success" : "warning"} sx={{ mt: 1.5 }}>
+                {resultatReentrainement.entraine
+                  ? t("estimations.reentrainement.resultatOk", { n: resultatReentrainement.nb_exemples })
+                  : t("estimations.reentrainement.resultatInsuffisant", {
+                    raison: resultatReentrainement.raison || VALEUR_VIDE,
+                    n: resultatReentrainement.nb_exemples ?? VALEUR_VIDE,
+                  })}
+              </Alert>
+            )}
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+              {t("estimations.reentrainement.aide")}
+            </Typography>
+          </Paper>
+        )}
+      </Stack>
 
       <Stack
         direction={{ xs: "column", sm: "row" }}
@@ -124,14 +335,14 @@ export default function EstimationsListPage() {
             setRecherche(e.target.value);
             setPage(0);
           }}
-          placeholder="Rechercher (commande, organisme, méthode…)"
+          placeholder={t("estimations.recherche")}
           largeur={360}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }}
         />
         <TextField
           select
           size="small"
-          label="Méthode"
+          label={t("estimations.methode")}
           value={filtreMethode}
           onChange={(e) => {
             setFiltreMethode(e.target.value);
@@ -139,31 +350,31 @@ export default function EstimationsListPage() {
           }}
           sx={{ minWidth: 150 }}
         >
-          <MenuItem value="">Toutes</MenuItem>
-          <MenuItem value="XGBOOST">XGBoost</MenuItem>
-          <MenuItem value="HEURISTIQUE">Heuristique</MenuItem>
+          <MenuItem value="">{t("estimations.toutesMethodes")}</MenuItem>
+          <MenuItem value="XGBOOST">{tRef("methodesEstimation", "XGBOOST", LIBELLES_METHODE)}</MenuItem>
+          <MenuItem value="HEURISTIQUE">{tRef("methodesEstimation", "HEURISTIQUE", LIBELLES_METHODE)}</MenuItem>
         </TextField>
         <BoutonExport
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
           surPdf={async () => {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Estimations_IA_${Date.now()}.pdf`,
-              titre: "Liste des estimations IA",
+              titre: t("estimations.export.titre"),
               sousTitre: filtreMethode
-                ? `Méthode : ${LIBELLES_METHODE[filtreMethode] || filtreMethode}`
+                ? t("estimations.export.sousTitreMethode", { methode: tRef("methodesEstimation", filtreMethode, LIBELLES_METHODE) })
                 : "",
-              meta: e.metaEdition(estimationsFiltrees.length),
+              meta: e.metaEdition(estimationsFiltrees.length, t("estimations.export.document"), t, locale),
               colonnes: [
-                e.colonnePerso("ID", (r) => r.id),
-                e.colonnePerso("Commande", (r) => r.commande_numero || r.commande_id),
-                e.colonnePerso("Devis", (r) => r.devis_id || r.devis),
-                e.colonnePerso("Prix prédit", (r) => formaterMontant(r.prix_predit), "right"),
-                e.colonnePerso("Durée (j)", (r) => r.duree_predite),
-                e.colonnePerso("Méthode", (r) => r.methode || r.version_modele),
-                e.colonnePerso("Score %", (r) => r.score_confiance ?? "—"),
-                e.colonnePerso("Date", (r) => formaterDate(r.date_estimation)),
+                e.colonnePerso(t("estimations.colonnes.id"), (r) => r.id),
+                e.colonnePerso(t("estimations.colonnes.commande"), (r) => r.commande_numero || r.commande_id),
+                e.colonnePerso(t("estimations.colonnes.devis"), (r) => r.devis_id || r.devis),
+                e.colonnePerso(t("estimations.colonnes.prixPredit"), (r) => formaterMontant(r.prix_predit, locale), "right"),
+                e.colonnePerso(t("estimations.colonnes.dureeJ"), (r) => r.duree_predite),
+                e.colonnePerso(t("estimations.colonnes.methode"), (r) => tRef("methodesEstimation", r.methode, LIBELLES_METHODE) || r.version_modele),
+                e.colonnePerso(t("estimations.colonnes.scorePct"), (r) => r.score_confiance ?? VALEUR_VIDE),
+                e.colonnePerso(t("estimations.colonnes.date"), (r) => formaterDateHeureEstimation(r.date_estimation, locale)),
               ],
               lignes: estimationsFiltrees,
             });
@@ -173,18 +384,18 @@ export default function EstimationsListPage() {
             await e.exporterExcel({
               fichier: `Estimations_IA_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Estimations",
-                titre: "Liste des estimations IA",
-                meta: e.metaEdition(estimationsFiltrees.length),
+                nom: t("estimations.export.feuille"),
+                titre: t("estimations.export.titre"),
+                meta: e.metaEdition(estimationsFiltrees.length, t("estimations.export.document"), t, locale),
                 colonnes: [
-                  e.colonnePerso("ID", (r) => r.id),
-                  e.colonnePerso("Commande", (r) => r.commande_numero || r.commande_id),
-                  e.colonnePerso("Devis", (r) => r.devis_id || r.devis),
-                  e.colonnePerso("Prix prédit", (r) => formaterMontant(r.prix_predit), "right"),
-                  e.colonnePerso("Durée (j)", (r) => r.duree_predite),
-                  e.colonnePerso("Méthode", (r) => r.methode || r.version_modele),
-                  e.colonnePerso("Score %", (r) => r.score_confiance ?? "—"),
-                  e.colonnePerso("Date", (r) => formaterDate(r.date_estimation)),
+                  e.colonnePerso(t("estimations.colonnes.id"), (r) => r.id),
+                  e.colonnePerso(t("estimations.colonnes.commande"), (r) => r.commande_numero || r.commande_id),
+                  e.colonnePerso(t("estimations.colonnes.devis"), (r) => r.devis_id || r.devis),
+                  e.colonnePerso(t("estimations.colonnes.prixPredit"), (r) => formaterMontant(r.prix_predit, locale), "right"),
+                  e.colonnePerso(t("estimations.colonnes.dureeJ"), (r) => r.duree_predite),
+                  e.colonnePerso(t("estimations.colonnes.methode"), (r) => tRef("methodesEstimation", r.methode, LIBELLES_METHODE) || r.version_modele),
+                  e.colonnePerso(t("estimations.colonnes.scorePct"), (r) => r.score_confiance ?? VALEUR_VIDE),
+                  e.colonnePerso(t("estimations.colonnes.date"), (r) => formaterDateHeureEstimation(r.date_estimation, locale)),
                 ],
                 lignes: estimationsFiltrees,
               }],
@@ -204,31 +415,31 @@ export default function EstimationsListPage() {
               <TableHead>
                 <TableRow>
                   <EnTeteTriable cle="id" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    ID
+                    {t("estimations.colonnes.id")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="commande_numero" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Commande
+                    {t("estimations.colonnes.commande")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="devis_id" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Devis
+                    {t("estimations.colonnes.devis")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="prix_predit" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Prix prédit
+                    {t("estimations.colonnes.prixPredit")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="duree_predite" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Durée
+                    {t("estimations.colonnes.duree")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="methode" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Méthode
+                    {t("estimations.colonnes.methode")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="score_confiance" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Score
+                    {t("estimations.colonnes.score")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="date_estimation" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Date
+                    {t("estimations.colonnes.date")}
                   </EnTeteTriable>
                   <TableCell align="center" sx={{ ...STYLE_EN_TETE, width: 90 }}>
-                    Action
+                    {t("estimations.colonnes.action")}
                   </TableCell>
                 </TableRow>
               </TableHead>
@@ -250,7 +461,7 @@ export default function EstimationsListPage() {
                           {est.commande_numero || `CMD #${est.commande_id}`}
                         </Button>
                       ) : (
-                        "—"
+                        VALEUR_VIDE
                       )}
                     </TableCell>
                     <TableCell align="center">
@@ -263,10 +474,10 @@ export default function EstimationsListPage() {
                       </Button>
                     </TableCell>
                     <TableCell align="center" sx={{ fontWeight: 600 }}>
-                      {formaterMontant(est.prix_predit)}
+                      {formaterMontant(est.prix_predit, locale)}
                     </TableCell>
                     <TableCell align="center">
-                      {est.duree_predite != null ? `${est.duree_predite} j` : "—"}
+                      {est.duree_predite != null ? t("estimations.jours", { n: est.duree_predite, s: est.duree_predite > 1 ? "s" : "" }) : VALEUR_VIDE}
                     </TableCell>
                     <TableCell align="center">
                       <Typography
@@ -283,28 +494,28 @@ export default function EstimationsListPage() {
                         }}
                       >
                         {(
-                          LIBELLES_METHODE[est.methode] ||
+                          tRef("methodesEstimation", est.methode, LIBELLES_METHODE) ||
                           est.methode ||
                           est.version_modele ||
-                          "—"
+                          VALEUR_VIDE
                         )
                           .toString()
                           .toLowerCase()}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
-                      {est.score_confiance != null ? `${est.score_confiance} %` : "—"}
+                      {est.score_confiance != null ? t("estimations.pourcent", { n: est.score_confiance }) : VALEUR_VIDE}
                     </TableCell>
-                    <TableCell align="center">{formaterDate(est.date_estimation)}</TableCell>
+                    <TableCell align="center">{formaterDateHeureEstimation(est.date_estimation, locale)}</TableCell>
                     <TableCell align="center">
-                      <Tooltip title="Voir le détail">
+                      <Tooltip title={t("estimations.voirDetail")}>
                         <Button
                           size="small"
                           startIcon={<VisibilityOutlinedIcon sx={{ fontSize: 16 }} />}
                           onClick={() => navigate(`/estimations/${est.id}`)}
                           sx={{ textTransform: "none" }}
                         >
-                          Détail
+                          {t("estimations.boutonDetail")}
                         </Button>
                       </Tooltip>
                     </TableCell>
@@ -314,8 +525,8 @@ export default function EstimationsListPage() {
                   <TableRow>
                     <TableCell colSpan={9} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreMethode
-                        ? "Aucune estimation ne correspond aux critères."
-                        : "Aucune estimation IA enregistrée (créées avec les devis hors catalogue)."}
+                        ? t("estimations.aucuneFiltre")
+                        : t("estimations.aucune")}
                     </TableCell>
                   </TableRow>
                 )}

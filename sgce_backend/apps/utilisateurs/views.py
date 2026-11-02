@@ -16,12 +16,17 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .models import Utilisateur
 from .permissions import IsAdmin
 from .serializers import UtilisateurAdminSerializer, UtilisateurAnnuaireSerializer, UtilisateurSerializer
 from .services import notifier_suppression_compte
+from .throttling import (
+    ThrottleConnexion,
+    ThrottleReinitialisation,
+    ThrottleRenouvellement,
+)
 
 
 class ConnexionJWTSerializer(TokenObtainPairSerializer):
@@ -32,8 +37,15 @@ class ConnexionJWTSerializer(TokenObtainPairSerializer):
 
     def validate(self, attrs):
         data = super().validate(attrs)
-        self.user.last_login = timezone.now()
-        self.user.save(update_fields=["last_login"])
+        maintenant = timezone.now()
+        self.user.last_login = maintenant
+        self.user.derniere_activite = maintenant
+        self.user.save(update_fields=["last_login", "derniere_activite"])
+        # Renvoie le profil dans la réponse de connexion : le frontend évite
+        # ainsi un aller-retour supplémentaire vers /auth/me/.
+        data["utilisateur"] = UtilisateurSerializer(
+            self.user, context=self.context
+        ).data
         return data
 
 
@@ -41,9 +53,23 @@ class ConnexionJWTView(TokenObtainPairView):
     """
     POST /api/auth/login/
     Identique a TokenObtainPairView, mais met a jour last_login.
+
+    P3 : route publique, donc seule porte d'entree d'une devinette de mot de
+    passe. Limitee par adresse IP (reponse 429 au-dela du seuil `connexion`).
     """
 
     serializer_class = ConnexionJWTSerializer
+    throttle_classes = [ThrottleConnexion]
+
+
+class RefreshJWTView(TokenRefreshView):
+    """
+    POST /api/auth/refresh/
+    Comportement SimpleJWT standard ; cette sous-classe existe uniquement pour
+    appliquer un plafond par adresse IP a une route qui reste publique.
+    """
+
+    throttle_classes = [ThrottleRenouvellement]
 
 
 class MeView(RetrieveUpdateAPIView):
@@ -110,9 +136,14 @@ class DemandeReinitialisationMotDePasseView(APIView):
     """
     POST /api/auth/mot-de-passe-oublie/
     Corps : { "email": "..." }
+
+    P3 : cette route publique sert a sonder l'existence d'un compte et
+    declenche un envoi SMTP synchrone ; elle est donc plafonnee par adresse
+    IP (seuil `reinitialisation`).
     """
 
     permission_classes = [AllowAny]
+    throttle_classes = [ThrottleReinitialisation]
 
     def post(self, request):
         email = request.data.get("email", "").strip().lower()
@@ -217,9 +248,13 @@ class ReinitialiserMotDePasseView(APIView):
     """
     POST /api/auth/reinitialiser-mot-de-passe/
     Corps : { "uid": "...", "token": "...", "nouveau_mot_de_passe": "..." }
+
+    P3 : limitee par adresse IP, pour rendre onereuse la recherche d'une
+    paire uid/token encore valide (le lien reste actif 30 minutes).
     """
 
     permission_classes = [AllowAny]
+    throttle_classes = [ThrottleReinitialisation]
 
     def post(self, request):
         uid = request.data.get("uid", "")

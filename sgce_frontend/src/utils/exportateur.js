@@ -14,6 +14,8 @@
  */
 
 import LOGO_URL from "../assets/logo-inm.png";
+import { DICTIONNAIRES } from "../i18n/dictionnaire";
+import { langueEnregistree, localeEnregistree } from "../i18n/formatters";
 
 // ---- CONSTANTES D'IDENTITÉ ------------------------------------------------
 export const COULEUR = [21, 101, 192]; // #1565c0 — bleu INM
@@ -52,23 +54,34 @@ function telecharger(blob, fichier) {
   URL.revokeObjectURL(url);
 }
 
-// ---- VENDREDI (format date fr) ---------------------------------------------
-const DATE_FR = (d) =>
-  new Date(d).toLocaleDateString("fr-FR", {
+// ---- MENTIONS LOCALISÉES DES DOCUMENTS -------------------------------------
+/**
+ * Libellé du dictionnaire pour la langue choisie dans l'interface. Les exports
+ * sont produits hors de tout composant React : la langue est relue dans
+ * localStorage, avec repli sur le français si la clé manque.
+ */
+function libelleExport(cle, defaut = "") {
+  const trouve = (langue) =>
+    cle.split(".").reduce((v, k) => (v == null ? undefined : v[k]), DICTIONNAIRES[langue]);
+  const texte = trouve(langueEnregistree()) ?? trouve("fr");
+  return typeof texte === "string" ? texte : defaut;
+}
+
+const DATE_DOCUMENT = (d) =>
+  new Date(d).toLocaleDateString(localeEnregistree(), {
     day: "2-digit",
     month: "long",
     year: "numeric",
   });
 
-const MAINTENANT_FR = () =>
-  new Date().toLocaleString("fr-FR", {
+const MAINTENANT_DOCUMENT = () =>
+  new Date().toLocaleString(localeEnregistree(), {
     day: "2-digit",
     month: "long",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   });
-const NB_LIGNES = (n) => `${n} ligne${n > 1 ? "s" : ""}`;
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  PDF (jsPDF + autoTable)
@@ -97,6 +110,7 @@ export async function exporterPDF({
   // ── Pied de page (appelé après autoTable pour avoir le bon nombre de pages)
   function pied() {
     const total = doc.getNumberOfPages();
+    const mentionPage = libelleExport("export.page", "Page");
     for (let i = 1; i <= total; i++) {
       doc.setPage(i);
       doc.setDrawColor(200, 205, 215);
@@ -105,8 +119,8 @@ export async function exporterPDF({
       doc.setFontSize(6.5);
       doc.setTextColor(130, 130, 130);
       doc.text("IMPRIMERIE NATIONALE — SGCFC-INM", M, 290);
-      doc.text(`Page ${i} / ${total}`, L - M, 290, { align: "right" });
-      doc.text(MAINTENANT_FR(), M, 293);
+      doc.text(`${mentionPage} ${i} / ${total}`, L - M, 290, { align: "right" });
+      doc.text(MAINTENANT_DOCUMENT(), M, 293);
     }
   }
 
@@ -553,9 +567,9 @@ export async function exporterWord({
                 },
                 children: [
                   new TextRun({ text: "IMPRIMERIE NATIONALE — SGCFC-INM  |  ", size: 16, color: "999999", font: "Calibri" }),
-                  new TextRun({ text: "Page ", size: 16, color: "999999", font: "Calibri" }),
+                  new TextRun({ text: `${libelleExport("export.page", "Page")} `, size: 16, color: "999999", font: "Calibri" }),
                   new TextRun({ children: [PageNumber.CURRENT], size: 16, color: "999999", font: "Calibri" }),
-                  new TextRun({ text: " sur ", size: 16, color: "999999", font: "Calibri" }),
+                  new TextRun({ text: ` ${libelleExport("export.sur", "sur")} `, size: 16, color: "999999", font: "Calibri" }),
                   new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 16, color: "999999", font: "Calibri" }),
                 ],
               }),
@@ -574,12 +588,25 @@ export async function exporterWord({
 // ═══════════════════════════════════════════════════════════════════════════
 //  Fonctions utilitaires exportées (pour construire les méta/colonnes)
 // ═══════════════════════════════════════════════════════════════════════════
-export function metaEdition(nbLignes, prefixe = "") {
+/**
+ * Bloc « Édité le / N éléments » des en-têtes de document.
+ * `traduire` (optionnel) : la fonction `t` du LangueProvider, pour que les
+ * exports suivent la langue affichée ; `locale` pilote le format de la date.
+ */
+export function metaEdition(nbLignes, prefixe = "", traduire = null, locale = localeEnregistree()) {
+  const libelle = (cle, defaut) => (typeof traduire === "function" ? traduire(cle) : defaut);
+  const editeLe = new Date().toLocaleString(locale, {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const items = [
-    { libelle: "Édité le", valeur: MAINTENANT_FR() },
-    { libelle: "N éléments", valeur: nbLignes },
+    { libelle: libelle("export.editeLe", "Édité le"), valeur: editeLe },
+    { libelle: libelle("export.nbElements", "N éléments"), valeur: nbLignes },
   ];
-  if (prefixe) items.unshift({ libelle: "Document", valeur: prefixe });
+  if (prefixe) items.unshift({ libelle: libelle("export.document", "Document"), valeur: prefixe });
   return items;
 }
 
@@ -591,4 +618,4 @@ export function colonnePerso(titre, valeur, align = "center", largeur = null) {
   return { titre, valeur, align, largeur };
 }
 
-export { DATE_FR, MAINTENANT_FR, NB_LIGNES };
+export { DATE_DOCUMENT, MAINTENANT_DOCUMENT, libelleExport };

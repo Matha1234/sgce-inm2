@@ -1,16 +1,45 @@
 #!/bin/sh
 set -e
 
-echo "→ Application des migrations Django..."
-python manage.py migrate --noinput
+# Oracle met parfois plusieurs minutes à ouvrir la base après le démarrage du
+# PC (ORA-01109). On réessaie au lieu de laisser le conteneur redémarrer en
+# boucle (le nombre de redémarrages était monté à 24).
+RETRIES=${DB_WAIT_RETRIES:-60}
+DELAY=${DB_WAIT_DELAY:-10}
+i=1
+while true; do
+    echo "→ Application des migrations Django (tentative $i/$RETRIES)..."
+    if python manage.py migrate --noinput; then
+        break
+    fi
+    if [ "$i" -ge "$RETRIES" ]; then
+        echo "✗ Base Oracle indisponible après $RETRIES tentatives."
+        exit 1
+    fi
+    echo "… base indisponible, nouvelle tentative dans ${DELAY}s."
+    i=$((i + 1))
+    sleep "$DELAY"
+done
 
 echo "→ Collecte des fichiers statiques..."
 python manage.py collectstatic --noinput
 
-echo "→ Démarrage de Gunicorn..."
+# Dimensionnement Gunicorn : 3 processus (le poste cible expose 2 cœurs /
+# 4 threads) et 2 threads par processus, pour que les requêtes Oracle et le
+# hachage des mots de passe ne se bloquent pas mutuellement. Surchargeable
+# par l'environnement sans reconstruire l'image.
+WORKERS=${GUNICORN_WORKERS:-3}
+THREADS=${GUNICORN_THREADS:-2}
+TIMEOUT=${GUNICORN_TIMEOUT:-150}
+
+echo "→ Démarrage de Gunicorn (${WORKERS} workers, ${THREADS} threads)..."
 exec gunicorn core.wsgi:application \
     --bind 0.0.0.0:8000 \
-    --workers 2 \
-    --timeout 150 \
-    --max-requests 200 \
-    --max-requests-jitter 50
+    --worker-class gthread \
+    --workers "$WORKERS" \
+    --threads "$THREADS" \
+    --timeout "$TIMEOUT" \
+    --graceful-timeout 30 \
+    --keep-alive 5 \
+    --max-requests 1000 \
+    --max-requests-jitter 100

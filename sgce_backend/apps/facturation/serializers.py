@@ -13,7 +13,8 @@ class FactureSerializer(serializers.ModelSerializer):
         model = Facture
         fields = [
             "id", "dossier", "dossier_numero", "commande_numero",
-            "numero_facture", "type_facture", "montant", "date_facture", "emise_par",
+            "numero_facture", "type_facture", "montant", "statut_paiement",
+            "date_facture", "emise_par",
         ]
         read_only_fields = ["numero_facture", "date_facture", "emise_par"]
 
@@ -36,3 +37,19 @@ class FactureSerializer(serializers.ModelSerializer):
                 }
             )
         return attrs
+
+
+class FacturePaiementSerializer(serializers.ModelSerializer):
+    """
+    P2 : `statut_paiement` etait defini sur le modele (EN_ATTENTE / PAYEE /
+    IMPAYEE) mais absent du serializer, et la fiche facture n'etait exposee
+    qu'en lecture : le suivi d'un encaissement etait donc impossible, ni visible
+    ni modifiable — d'ou une facture soldee qui reste « en attente » a vie.
+
+    Une facture emise n'est pas modifiable (montant, dossier, type) : seul son
+    statut de paiement peut evoluer.
+    """
+
+    class Meta:
+        model = Facture
+        fields = ["statut_paiement"]

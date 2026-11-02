@@ -20,6 +20,8 @@ import {
 } from "../api/messagerieApi";
 import { listerAnnuaire } from "../api/utilisateursApi";
 import { COULEURS_ROLES, LIBELLES_ROLES } from "../constants/roles";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDateCourte, formaterHeure } from "../i18n/formatters";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { useNotifier } from "../components/common/Notifier";
@@ -39,22 +41,24 @@ function couleurDepuisNom(nom) {
   return PALETTE_AVATARS[Math.abs(hachage) % PALETTE_AVATARS.length];
 }
 
-function formaterDateRelative(valeur) {
-  if (!valeur) return "";
-  const date = new Date(valeur);
-  const maintenant = new Date();
-  const memeJour = date.toDateString() === maintenant.toDateString();
-  const hier = new Date(maintenant);
-  hier.setDate(hier.getDate() - 1);
-  const heure = date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
-  if (memeJour) return `Aujourd'hui à ${heure}`;
-  if (date.toDateString() === hier.toDateString()) return `Hier à ${heure}`;
-  return date.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" }) + ` à ${heure}`;
-}
-
 export default function MessageriePage() {
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
+  const { t, tRef, locale } = useLangue();
+
+  // Date relative affichée dans la liste et dans le message ouvert :
+  // « Aujourd'hui à 14:35 », « Hier à 09:10 », sinon date courte.
+  const dateRelative = (valeur) => {
+    if (!valeur) return "";
+    const date = new Date(valeur);
+    const maintenant = new Date();
+    const hier = new Date(maintenant);
+    hier.setDate(hier.getDate() - 1);
+    const heure = formaterHeure(date, locale);
+    if (date.toDateString() === maintenant.toDateString()) return t("messagerie.aujourdhui", { heure });
+    if (date.toDateString() === hier.toDateString()) return t("messagerie.hier", { heure });
+    return t("messagerie.dateHeure", { date: formaterDateCourte(date, locale), heure });
+  };
 
   const [onglet, setOnglet] = useState(0);
   const [recus, setRecus] = useState([]);
@@ -81,7 +85,7 @@ export default function MessageriePage() {
       setRecus(normaliser(r));
       setEnvoyes(normaliser(e));
     } catch {
-      setErreur("Impossible de charger la messagerie. Réessayez dans un instant.");
+      setErreur(t("messagerie.erreurChargement"));
     } finally {
       setChargement(false);
     }
@@ -99,7 +103,7 @@ export default function MessageriePage() {
       setAnnuaire(liste);
       return liste;
     } catch {
-      setErreurEnvoi("Impossible de charger l'annuaire des utilisateurs.");
+      setErreurEnvoi(t("messagerie.erreurAnnuaire"));
       return [];
     }
   };
@@ -115,7 +119,7 @@ export default function MessageriePage() {
 
   const gererRepondre = async (message) => {
     setErreurEnvoi("");
-    setObjet(message.objet ? `Re : ${message.objet}` : "");
+    setObjet(message.objet ? t("messagerie.reponsePrefixe", { objet: message.objet }) : "");
     setContenu("");
     const liste = await assurerAnnuaireCharge();
     const correspondant = liste.find((u) => u.id === message.expediteur);
@@ -127,14 +131,14 @@ export default function MessageriePage() {
 
   const gererEnvoi = async () => {
     if (!destinataire || !contenu.trim()) {
-      setErreurEnvoi("Choisissez un destinataire et saisissez un message.");
+      setErreurEnvoi(t("messagerie.erreurValidation"));
       return;
     }
     setEnvoiEnCours(true);
     setErreurEnvoi("");
     try {
       await envoyerMessage({ destinataire: destinataire.id, objet, contenu });
-      afficherSucces("Message envoyé avec succès.");
+      afficherSucces(t("messagerie.succesEnvoi"));
       setDialogueOuvert(false);
       setDestinataire(null);
       setObjet("");
@@ -142,7 +146,7 @@ export default function MessageriePage() {
       charger();
       setOnglet(1);
     } catch {
-      setErreurEnvoi("Impossible d'envoyer ce message. Vérifiez votre connexion et réessayez.");
+      setErreurEnvoi(t("messagerie.erreurEnvoi"));
     } finally {
       setEnvoiEnCours(false);
     }
@@ -171,12 +175,12 @@ export default function MessageriePage() {
     setMessageASupprimer(null);
     try {
       await supprimerMessage(id);
-      afficherSucces("Message supprimé avec succès.");
+      afficherSucces(t("messagerie.succesSuppression"));
       setRecus((liste) => liste.filter((m) => m.id !== id));
       setEnvoyes((liste) => liste.filter((m) => m.id !== id));
       if (messageOuvert?.id === id) setMessageOuvert(null);
     } catch {
-      setErreur("Impossible de supprimer ce message.");
+      setErreur(t("messagerie.erreurSuppression"));
     }
   };
 
@@ -201,7 +205,7 @@ export default function MessageriePage() {
       <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, mt: 12 }}>
         <CircularProgress />
         <Typography variant="body2" color="text.secondary">
-          Chargement de la messagerie…
+          {t("messagerie.chargement")}
         </Typography>
       </Box>
     );
@@ -216,14 +220,14 @@ export default function MessageriePage() {
             <MailOutlineIcon />
           </Badge>
         }
-        titre="Messagerie"
-        sousTitre="Échangez directement avec les autres utilisateurs du SGCFC-INM."
+        titre={t("messagerie.titre")}
+        sousTitre={t("messagerie.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
         action={
           <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={ouvrirDialogueNouveauMessage}>
-            Nouveau message
+            {t("messagerie.nouveauMessage")}
           </Button>
         }
       />
@@ -241,14 +245,14 @@ export default function MessageriePage() {
             }}
             variant="fullWidth"
           >
-            <Tab icon={<InboxIcon fontSize="small" />} iconPosition="start" label={`Reçus${nombreNonLus > 0 ? ` (${nombreNonLus})` : ""}`} />
-            <Tab icon={<SendIcon fontSize="small" />} iconPosition="start" label="Envoyés" />
+            <Tab icon={<InboxIcon fontSize="small" />} iconPosition="start" label={`${t("messagerie.recus")}${nombreNonLus > 0 ? ` (${nombreNonLus})` : ""}`} />
+            <Tab icon={<SendIcon fontSize="small" />} iconPosition="start" label={t("messagerie.envoyes")} />
           </Tabs>
           <Box sx={{ px: 2, py: 1.5, bgcolor: "background.default" }}>
             <TextField
               size="small"
               fullWidth
-              placeholder="Rechercher un message…"
+              placeholder={t("messagerie.recherche")}
               value={recherche}
               onChange={(e) => setRecherche(e.target.value)}
               sx={{ bgcolor: "background.paper" }}
@@ -270,8 +274,8 @@ export default function MessageriePage() {
                 <InboxIcon sx={{ fontSize: 34, color: "text.disabled", mb: 1 }} />
                 <Typography variant="body2" color="text.secondary">
                   {recherche
-                    ? "Aucun message ne correspond à votre recherche."
-                    : `Aucun message ${onglet === 0 ? "reçu" : "envoyé"} pour le moment.`}
+                    ? t("messagerie.aucunResultat")
+                    : onglet === 0 ? t("messagerie.aucunRecu") : t("messagerie.aucunEnvoye")}
                 </Typography>
               </Box>
             )}
@@ -292,7 +296,7 @@ export default function MessageriePage() {
                     borderColor: "divider",
                     borderLeft: "3px solid",
                     borderLeftColor: nonLu ? "primary.main" : "transparent",
-                    bgcolor: nonLu ? (t) => alpha(t.palette.primary.main, 0.14) : "transparent",
+                    bgcolor: nonLu ? (theme) => alpha(theme.palette.primary.main, 0.14) : "transparent",
                     "&:hover .bouton-supprimer-message": { opacity: 1 },
                   }}
                 >
@@ -318,12 +322,12 @@ export default function MessageriePage() {
                           {message.objet || message.contenu}
                         </Typography>
                         <Typography variant="caption" component="span" color="text.disabled" sx={{ display: "block", mt: 0.25 }}>
-                          {formaterDateRelative(message.date_envoi)}
+                          {dateRelative(message.date_envoi)}
                         </Typography>
                       </>
                     }
                   />
-                  <Tooltip title="Supprimer">
+                  <Tooltip title={t("commun.supprimer")}>
                     <IconButton
                       size="small"
                       className="bouton-supprimer-message"
@@ -344,7 +348,7 @@ export default function MessageriePage() {
           {!messageOuvert && (
             <Stack alignItems="center" justifyContent="center" sx={{ height: 380 }} spacing={1.5}>
               <PastilleIcone icone={<InboxIcon sx={{ fontSize: 24 }} />} taille={56} />
-              <Typography color="text.secondary">Sélectionnez un message pour l'afficher</Typography>
+              <Typography color="text.secondary">{t("messagerie.selectionMessage")}</Typography>
             </Stack>
           )}
           {messageOuvert && (
@@ -366,18 +370,18 @@ export default function MessageriePage() {
                   </Avatar>
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
-                      {messageOuvert.objet || "(Sans objet)"}
+                      {messageOuvert.objet || t("messagerie.sansObjet")}
                     </Typography>
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
-                      De <strong>{messageOuvert.expediteur_nom}</strong> à{" "}
+                      {t("messagerie.de")} <strong>{messageOuvert.expediteur_nom}</strong> {t("messagerie.a")}{" "}
                       <strong>{messageOuvert.destinataire_nom}</strong>
                     </Typography>
                     <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.75 }}>
                       <Typography variant="caption" color="text.disabled">
-                        {formaterDateRelative(messageOuvert.date_envoi)}
+                        {dateRelative(messageOuvert.date_envoi)}
                       </Typography>
                       {messageOuvert.lu && (
-                        <Chip icon={<MarkEmailReadIcon />} label="Lu" size="small" variant="outlined" />
+                        <Chip icon={<MarkEmailReadIcon />} label={t("messagerie.lu")} size="small" variant="outlined" />
                       )}
                     </Stack>
                   </Box>
@@ -385,10 +389,10 @@ export default function MessageriePage() {
                 <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
                   {messageOuvert.expediteur !== utilisateur?.id && (
                     <Button size="small" variant="outlined" startIcon={<ReplyIcon />} onClick={() => gererRepondre(messageOuvert)}>
-                      Répondre
+                      {t("messagerie.repondre")}
                     </Button>
                   )}
-                  <Tooltip title="Supprimer ce message">
+                  <Tooltip title={t("messagerie.supprimerCeMessage")}>
                     <IconButton size="small" onClick={(e) => gererSuppression(e, messageOuvert.id)}>
                       <DeleteOutlineIcon fontSize="small" />
                     </IconButton>
@@ -407,7 +411,7 @@ export default function MessageriePage() {
       <Dialog open={dialogueOuvert} onClose={() => setDialogueOuvert(false)} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
           <MailOutlineIcon color="primary" fontSize="small" />
-          Nouveau message
+          {t("messagerie.nouveauMessage")}
         </DialogTitle>
         <DialogContent>
           {erreurEnvoi && <Alert severity="error" sx={{ mb: 2 }}>{erreurEnvoi}</Alert>}
@@ -418,7 +422,7 @@ export default function MessageriePage() {
               onChange={(e, valeur) => setDestinataire(valeur)}
               getOptionLabel={(option) =>
                 option.nom_complet
-                  ? `${option.nom_complet}${option.role ? ` — ${LIBELLES_ROLES[option.role] || option.role}` : ""}`
+                  ? `${option.nom_complet}${option.role ? ` — ${tRef("roles", option.role, LIBELLES_ROLES)}` : ""}`
                   : ""
               }
               isOptionEqualToValue={(option, valeur) => option.id === valeur.id}
@@ -430,39 +434,39 @@ export default function MessageriePage() {
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="body2" noWrap>{option.nom_complet}</Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {LIBELLES_ROLES[option.role] || option.role}
+                      {tRef("roles", option.role, LIBELLES_ROLES)}
                     </Typography>
                   </Box>
                 </Box>
               )}
-              renderInput={(params) => <TextField {...params} label="Destinataire" placeholder="Rechercher un utilisateur" />}
+              renderInput={(params) => <TextField {...params} label={t("messagerie.destinataire")} placeholder={t("messagerie.rechercherUtilisateur")} />}
             />
             <TextField
-              label="Objet (optionnel)"
+              label={t("messagerie.objet")}
               value={objet}
               onChange={(e) => setObjet(e.target.value)}
               fullWidth
             />
             <TextField
-              label="Message"
+              label={t("messagerie.message")}
               value={contenu}
               onChange={(e) => setContenu(e.target.value)}
               multiline
               minRows={4}
               fullWidth
-              helperText={`${contenu.length} caractère${contenu.length > 1 ? "s" : ""}`}
+              helperText={t("messagerie.caracteres", { n: contenu.length, s: contenu.length > 1 ? "s" : "" })}
             />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueOuvert(false)}>Annuler</Button>
+          <Button onClick={() => setDialogueOuvert(false)}>{t("commun.annuler")}</Button>
           <Button
             variant="contained"
             onClick={gererEnvoi}
             disabled={envoiEnCours || !destinataire || !contenu.trim()}
             startIcon={envoiEnCours ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}
           >
-            {envoiEnCours ? "Envoi…" : "Envoyer"}
+            {envoiEnCours ? t("messagerie.envoiEnCours") : t("messagerie.envoi")}
           </Button>
         </DialogActions>
       </Dialog>
@@ -470,11 +474,11 @@ export default function MessageriePage() {
       {/* Dialogue de confirmation : suppression d'un message */}
       <ConfirmDialog
         ouvert={Boolean(messageASupprimer)}
-        titre="Supprimer ce message ?"
-        message="Le message sera définitivement supprimé de votre messagerie. Cette action est irréversible."
+        titre={t("messagerie.dialogueSupprimerTitre")}
+        message={t("messagerie.dialogueSupprimerMessage")}
         icone={<DeleteOutlineIcon sx={{ fontSize: 24 }} />}
         couleur="error"
-        texteConfirmer="Supprimer"
+        texteConfirmer={t("commun.supprimer")}
         onConfirmer={confirmerSuppression}
         onAnnuler={() => setMessageASupprimer(null)}
       />

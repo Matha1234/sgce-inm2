@@ -23,6 +23,8 @@ import SearchField from "../components/common/SearchField";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import BoutonExport from "../components/common/BoutonExport";
 import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
 import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
@@ -37,12 +39,17 @@ const LIBELLES_PAPIER = {
   OFFSET: "Offset", DOSSIER: "Dossier", AUTOCOPIANT: "Autocopiant", NON_APPLICABLE: "Non applicable",
 };
 
-const LIBELLES_MOUVEMENT = { ENTREE: "Entrée", SORTIE: "Sortie", RESERVATION: "Réservation" };
+const LIBELLES_MOUVEMENT = {
+  ENTREE: "Entrée", SORTIE: "Sortie", RESERVATION: "Réservation",
+  // P2 : mouvement inverse d'une réservation (annulation d'une commande).
+  LIBERATION: "Libération",
+};
 
 const COULEUR_TEXTE_MOUVEMENT = {
   ENTREE: "success.main",
   SORTIE: "warning.main",
   RESERVATION: "info.main",
+  LIBERATION: "secondary.main",
 };
 
 const COULEUR_TEXTE_ETAT = {
@@ -60,6 +67,7 @@ function normaliser(donnees) {
 }
 
 export default function StockPage() {
+  const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces, afficherErreur } = useNotifier();
   const peutGererStock = utilisateur?.role === "ADMIN" || utilisateur?.role === "MAGASINIER";
@@ -98,7 +106,7 @@ export default function StockPage() {
         setArticles(listeArticles);
         setMouvements(listeMouvements);
       })
-      .catch(() => afficherErreur("Impossible de charger le stock."))
+      .catch(() => afficherErreur(t("stock.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -164,13 +172,13 @@ export default function StockPage() {
       };
       if (articleEnEdition) await modifierArticle(articleEnEdition.id, donnees);
       else await creerArticle(donnees);
-      afficherSucces(articleEnEdition ? "Article modifié avec succès." : "Article créé avec succès.");
+      afficherSucces(articleEnEdition ? t("stock.articleModifie") : t("stock.articleCree"));
       setDialogueArticleOuvert(false);
       charger();
     } catch (err) {
       const donnees = err.response?.data;
       const premierMessage = donnees ? Object.values(donnees)[0] : null;
-      afficherErreur(Array.isArray(premierMessage) ? premierMessage[0] : premierMessage || "Impossible d'enregistrer cet article.");
+      afficherErreur(Array.isArray(premierMessage) ? premierMessage[0] : premierMessage || t("stock.erreurArticle"));
     } finally { setEnCoursArticle(false); }
   };
 
@@ -187,7 +195,7 @@ export default function StockPage() {
     setConfirmationMouvement(false);
     if (!quantiteMouvement || Number(quantiteMouvement) <= 0) return;
     if (typeMouvement === "SORTIE" && !dossierMouvementId) {
-      afficherErreur("Une sortie physique doit être rattachée à un dossier de fabrication.");
+      afficherErreur(t("stock.sortieDossierObligatoire"));
       return;
     }
     setEnCoursMouvement(true);
@@ -197,13 +205,13 @@ export default function StockPage() {
         type_mouvement: typeMouvement,
         quantite: Number(quantiteMouvement),
       };
-      if (typeMouvement === "SORTIE" || typeMouvement === "RESERVATION") {
+      if (typeMouvement === "SORTIE" || typeMouvement === "RESERVATION" || typeMouvement === "LIBERATION") {
         if (dossierMouvementId) payload.dossier = Number(dossierMouvementId);
       }
       await creerMouvement(payload);
-      const lib = LIBELLES_MOUVEMENT[typeMouvement] || typeMouvement;
+      const lib = tRef("stock.mouvements", typeMouvement, LIBELLES_MOUVEMENT);
       afficherSucces(
-        `${lib} de ${quantiteMouvement} ${articleSelectionne.unite} enregistrée avec succès.`
+        t("stock.mouvementEnregistre", { lib, q: quantiteMouvement, u: articleSelectionne.unite })
       );
       setDialogueMouvementOuvert(false);
       charger();
@@ -214,7 +222,7 @@ export default function StockPage() {
       else if (donnees?.dossier) afficherErreur(extraire(donnees.dossier));
       else if (donnees?.detail) afficherErreur(extraire(donnees.detail));
       else if (typeof donnees === "string") afficherErreur(donnees);
-      else afficherErreur("Impossible d'enregistrer ce mouvement.");
+      else afficherErreur(t("stock.erreurMouvement"));
     } finally { setEnCoursMouvement(false); }
   };
 
@@ -222,8 +230,8 @@ export default function StockPage() {
     <Box>
       <PageHeader
         icone={<Inventory2Icon />}
-        titre="Stock de matières premières"
-        sousTitre="Articles, mouvements tracés et alertes de seuil de sécurité (RG9 à RG11)."
+        titre={t("stock.titre")}
+        sousTitre={t("stock.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -236,10 +244,14 @@ export default function StockPage() {
             <WarningAmberIcon color="error" sx={{ mt: 0.25 }} />
             <Box>
               <Typography variant="subtitle2" sx={{ fontWeight: 700, color: "error.main", fontSize: 13 }}>
-                Alerte de stock (UC : anticiper les réapprovisionnements)
+                {t("stock.alerteTitre")}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5 }}>
-                {articlesEnAlerte.length} article(s) sous le seuil de sécurité : {articlesEnAlerte.map((a) => a.designation).join(", ")}
+                {t("stock.alerteMessage", {
+                  n: articlesEnAlerte.length,
+                  s: articlesEnAlerte.length > 1 ? "s" : "",
+                  liste: articlesEnAlerte.map((a) => a.designation).join(", "),
+                })}
               </Typography>
             </Box>
           </CardContent>
@@ -249,21 +261,21 @@ export default function StockPage() {
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center"
         sx={{ mb: 1.5, justifyContent: "space-between", flexShrink: 0 }}>
         <SearchField valeur={recherche} onChange={(e) => gererRecherche(e.target.value)}
-          placeholder="Rechercher un article par désignation, classe ou unité…"
+          placeholder={t("stock.recherche")}
           largeur={400} sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }} />
         <BoutonExport
           surPdf={async () => {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Stock_${Date.now()}.pdf`,
-              titre: "Inventaire des articles",
-              meta: e.metaEdition(articlesFiltres.length),
+              titre: t("stock.export.titreInventaire"),
+              meta: e.metaEdition(articlesFiltres.length, t("stock.export.document"), t, locale),
               colonnes: [
-                e.colonne("Article", "designation"),
-                e.colonne("Emplacement", "emplacement_stock"),
-                e.colonnePerso("Coût unitaire", (a) => `${Number(a.cout_unitaire).toLocaleString("fr-FR")} Ar`, "right"),
-                e.colonnePerso("Stock", (a) => Number(a.quantite_stock).toLocaleString("fr-FR"), "right"),
-                e.colonnePerso("Seuil", (a) => Number(a.seuil_securite).toLocaleString("fr-FR"), "right"),
+                e.colonne(t("stock.colonnes.article"), "designation"),
+                e.colonne(t("stock.colonnes.emplacement"), "emplacement_stock"),
+                e.colonnePerso(t("stock.coutUnitaire"), (a) => `${formaterNombre(a.cout_unitaire, locale)} Ar`, "right"),
+                e.colonnePerso(t("stock.colonnes.stock"), (a) => formaterNombre(a.quantite_stock, locale), "right"),
+                e.colonnePerso(t("stock.colonnes.seuil"), (a) => formaterNombre(a.seuil_securite, locale), "right"),
               ],
               lignes: articlesFiltres,
             });
@@ -273,38 +285,38 @@ export default function StockPage() {
             await e.exporterExcel({
               fichier: `Stock_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Articles", titre: "Inventaire des articles",
-                meta: e.metaEdition(articlesFiltres.length),
+                nom: t("stock.export.feuilleArticles"), titre: t("stock.export.titreInventaire"),
+                meta: e.metaEdition(articlesFiltres.length, t("stock.export.document"), t, locale),
                 colonnes: [
-                  e.colonne("Article", "designation"),
-                  e.colonne("Emplacement", "emplacement_stock"),
-                  e.colonnePerso("Unité", (a) => a.unite),
-                  e.colonnePerso("Coût unitaire", (a) => Number(a.cout_unitaire).toLocaleString("fr-FR"), "right"),
-                  e.colonnePerso("Stock actuel", (a) => Number(a.quantite_stock).toLocaleString("fr-FR"), "right"),
-                  e.colonnePerso("Seuil sécurité", (a) => Number(a.seuil_securite).toLocaleString("fr-FR"), "right"),
+                  e.colonne(t("stock.colonnes.article"), "designation"),
+                  e.colonne(t("stock.colonnes.emplacement"), "emplacement_stock"),
+                  e.colonnePerso(t("stock.uniteColonne"), (a) => a.unite),
+                  e.colonnePerso(t("stock.coutUnitaire"), (a) => formaterNombre(a.cout_unitaire, locale), "right"),
+                  e.colonnePerso(t("stock.colonnes.stockActuel"), (a) => formaterNombre(a.quantite_stock, locale), "right"),
+                  e.colonnePerso(t("stock.seuilSecuriteColonne"), (a) => formaterNombre(a.seuil_securite, locale), "right"),
                 ],
                 lignes: articlesFiltres,
               }, {
-                nom: "Mouvements", titre: "Historique des mouvements",
-                meta: e.metaEdition(mouvements.length),
+                nom: t("stock.export.feuilleMouvements"), titre: t("stock.export.titreMouvements"),
+                meta: e.metaEdition(mouvements.length, t("stock.export.titreMouvements"), t, locale),
                 colonnes: [
-                  e.colonnePerso("Date", (m) => new Date(m.date_mouvement).toLocaleString("fr-FR")),
-                  e.colonne("Article", "article_designation"),
-                  e.colonne("Type", "type_mouvement"),
-                  e.colonnePerso("Quantité", (m) => Number(m.quantite).toLocaleString("fr-FR"), "right"),
-                  e.colonne("Dossier", "dossier_numero"),
+                  e.colonnePerso(t("stock.colonnes.date"), (m) => formaterDateHeure(m.date_mouvement, locale)),
+                  e.colonne(t("stock.colonnes.article"), "article_designation"),
+                  e.colonnePerso(t("stock.colonnes.type"), (m) => tRef("stock.mouvements", m.type_mouvement, LIBELLES_MOUVEMENT)),
+                  e.colonnePerso(t("stock.quantite"), (m) => formaterNombre(m.quantite, locale), "right"),
+                  e.colonne(t("stock.colonnes.dossier"), "dossier_numero"),
                 ],
                 lignes: mouvements,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
         />
         {peutGererStock && (
           <Button variant="contained" size="small" startIcon={<AddIcon />}
             onClick={ouvrirCreationArticle} sx={{ flexShrink: 0, whiteSpace: "nowrap" }}>
-            Nouvel article
+            {t("stock.nouvelArticle")}
           </Button>
         )}
       </Stack>
@@ -324,7 +336,7 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Article
+                    {t("stock.colonnes.article")}
                   </EnTeteTriable>
                   <EnTeteTriable
                     cle="classe_comptable"
@@ -333,7 +345,7 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Classe comptable
+                    {t("stock.colonnes.classeComptable")}
                   </EnTeteTriable>
                   <EnTeteTriable
                     cle="unite"
@@ -342,7 +354,7 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Unité
+                    {t("stock.uniteColonne")}
                   </EnTeteTriable>
                   <EnTeteTriable
                     cle="cout_unitaire"
@@ -351,7 +363,7 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Coût unitaire
+                    {t("stock.coutUnitaire")}
                   </EnTeteTriable>
                   <EnTeteTriable
                     cle="quantite_stock"
@@ -360,7 +372,7 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Stock actuel
+                    {t("stock.colonnes.stockActuel")}
                   </EnTeteTriable>
                   <EnTeteTriable
                     cle="seuil_securite"
@@ -369,11 +381,11 @@ export default function StockPage() {
                     directionTri={directionTri}
                     onTri={gererTri}
                   >
-                    Seuil sécurité
+                    {t("stock.seuilSecuriteColonne")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>État</TableCell>
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("stock.colonnes.etat")}</TableCell>
                   {peutGererStock && (
-                    <TableCell align="center" sx={STYLE_EN_TETE}>Actions</TableCell>
+                    <TableCell align="center" sx={STYLE_EN_TETE}>{t("commun.actions")}</TableCell>
                   )}
                 </TableRow>
               </TableHead>
@@ -414,8 +426,8 @@ export default function StockPage() {
                             sx={{ display: "block", mt: 0.15, lineHeight: 1.35 }}
                           >
                             {[
-                              article.type_encre && `Encre : ${article.type_encre}`,
-                              article.type_film && `Film : ${article.type_film}`,
+                              article.type_encre && t("stock.encreInfo", { v: article.type_encre }),
+                              article.type_film && t("stock.filmInfo", { v: article.type_film }),
                             ].filter(Boolean).join(" — ")}
                           </Typography>
                         )}
@@ -424,7 +436,7 @@ export default function StockPage() {
                       {/* Classe comptable — libellé complet */}
                       <TableCell align="center">
                         <Typography variant="body2" sx={{ lineHeight: 1.35 }}>
-                          {LIBELLES_CLASSE[article.classe_comptable] || article.classe_comptable}
+                          {tRef("stock.classes", article.classe_comptable, LIBELLES_CLASSE)}
                         </Typography>
                       </TableCell>
 
@@ -436,14 +448,14 @@ export default function StockPage() {
                       {/* Coût unitaire */}
                       <TableCell align="center">
                         <Typography variant="body2">
-                          {Number(article.cout_unitaire).toLocaleString("fr-FR")} Ar
+                          {formaterNombre(article.cout_unitaire, locale)} Ar
                         </Typography>
                       </TableCell>
 
                       {/* Stock actuel — quantités complètes */}
                       <TableCell align="center">
                         <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                          {Number(article.quantite_stock).toLocaleString("fr-FR")}
+                          {formaterNombre(article.quantite_stock, locale)}
                         </Typography>
                         {Number(article.quantite_reservee || 0) > 0 && (
                           <Typography
@@ -451,9 +463,9 @@ export default function StockPage() {
                             color="text.secondary"
                             sx={{ display: "block", mt: 0.25, lineHeight: 1.35 }}
                           >
-                            réservé {Number(article.quantite_reservee).toLocaleString("fr-FR")}
+                            {t("stock.reserveInfo", { q: formaterNombre(article.quantite_reservee, locale) })}
                             {" · "}
-                            disponible {disponible.toLocaleString("fr-FR")}
+                            {t("stock.disponibleInfo", { q: formaterNombre(disponible, locale) })}
                           </Typography>
                         )}
                       </TableCell>
@@ -461,7 +473,7 @@ export default function StockPage() {
                       {/* Seuil sécurité */}
                       <TableCell align="center">
                         <Typography variant="body2">
-                          {Number(article.seuil_securite).toLocaleString("fr-FR")}
+                          {formaterNombre(article.seuil_securite, locale)}
                         </Typography>
                       </TableCell>
 
@@ -476,7 +488,7 @@ export default function StockPage() {
                               : COULEUR_TEXTE_ETAT.normal,
                           }}
                         >
-                          {enAlerte ? "Stock bas" : "Normal"}
+                          {enAlerte ? t("stock.etatAlerte") : t("stock.etatNormal")}
                         </Typography>
                       </TableCell>
 
@@ -484,7 +496,7 @@ export default function StockPage() {
                       {peutGererStock && (
                         <TableCell align="center">
                           <Stack direction="row" spacing={0.5} justifyContent="center">
-                            <Tooltip title="Mouvement d'entrée / sortie">
+                            <Tooltip title={t("stock.mouvementTitre")}>
                               <IconButton
                                 size="small"
                                 color="primary"
@@ -493,7 +505,7 @@ export default function StockPage() {
                                 <SwapVertIcon fontSize="small" />
                               </IconButton>
                             </Tooltip>
-                            <Tooltip title="Modifier la fiche article">
+                            <Tooltip title={t("stock.modifierFiche")}>
                               <IconButton
                                 size="small"
                                 onClick={() => ouvrirModificationArticle(article)}
@@ -515,8 +527,8 @@ export default function StockPage() {
                       sx={{ py: 5, color: "text.secondary" }}
                     >
                       {recherche
-                        ? "Aucun article ne correspond à votre recherche."
-                        : "Aucun article enregistré."}
+                        ? t("stock.aucunArticleFiltre")
+                        : t("stock.aucunArticle")}
                     </TableCell>
                   </TableRow>
                 )}
@@ -538,19 +550,19 @@ export default function StockPage() {
             <Stack direction="row" alignItems="center" spacing={1.25}
               sx={{ px: 2, py: 1, bgcolor: "background.default" }}>
               <HistoryIcon color="primary" fontSize="small" />
-              <Typography variant="h6" sx={{ fontWeight: 700, fontSize: 14 }}>Mouvements</Typography>
+              <Typography variant="h6" sx={{ fontWeight: 700, fontSize: 14 }}>{t("stock.mouvementsTitre")}</Typography>
               <Chip label={`${mouvements.length}`} size="small" variant="outlined" sx={{ height: 20, fontSize: 11 }} />
             </Stack>
             <TableContainer ref={refCadreMouvements} sx={{ maxHeight: hauteurCadreMouvements ?? 320, overflow: "auto" }}>
               <Table stickyHeader size="small">
                 <TableHead>
                   <TableRow>
-                    <EnTeteTriable cle="date_mouvement" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>Date</EnTeteTriable>
-                    <EnTeteTriable cle="article_designation" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>Article</EnTeteTriable>
-                    <EnTeteTriable cle="type_mouvement" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>Type</EnTeteTriable>
-                    <EnTeteTriable cle="quantite" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>Quantité</EnTeteTriable>
-                    <EnTeteTriable cle="dossier_numero" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>Dossier</EnTeteTriable>
-                    <TableCell align="center" sx={{ py: 0.75, ...STYLE_EN_TETE }}>Validé par</TableCell>
+                    <EnTeteTriable cle="date_mouvement" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>{t("stock.colonnes.date")}</EnTeteTriable>
+                    <EnTeteTriable cle="article_designation" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>{t("stock.colonnes.article")}</EnTeteTriable>
+                    <EnTeteTriable cle="type_mouvement" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>{t("stock.colonnes.type")}</EnTeteTriable>
+                    <EnTeteTriable cle="quantite" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>{t("stock.quantite")}</EnTeteTriable>
+                    <EnTeteTriable cle="dossier_numero" cleTri={cleTriMouvements} directionTri={directionTriMouvements} onTri={gererTriMouvements} sx={{ py: 0.75 }}>{t("stock.colonnes.dossier")}</EnTeteTriable>
+                    <TableCell align="center" sx={{ py: 0.75, ...STYLE_EN_TETE }}>{t("stock.colonnes.validePar")}</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -559,7 +571,7 @@ export default function StockPage() {
                       "&:last-child td": { borderBottom: 0 },
                       "&:nth-of-type(even)": { bgcolor: "background.default" },
                     }}>
-                      <TableCell align="center" sx={{ py: 0.6 }}>{new Date(mouvement.date_mouvement).toLocaleString("fr-FR")}</TableCell>
+                      <TableCell align="center" sx={{ py: 0.6 }}>{formaterDateHeure(mouvement.date_mouvement, locale)}</TableCell>
                       <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.article_designation}</TableCell>
                       {/* Type : texte coloré, sans cadre */}
                       <TableCell align="center" sx={{ py: 0.6 }}>
@@ -570,20 +582,20 @@ export default function StockPage() {
                             color: COULEUR_TEXTE_MOUVEMENT[mouvement.type_mouvement] || "text.primary",
                           }}
                         >
-                          {LIBELLES_MOUVEMENT[mouvement.type_mouvement] || mouvement.type_mouvement}
+                          {tRef("stock.mouvements", mouvement.type_mouvement, LIBELLES_MOUVEMENT)}
                         </Typography>
                       </TableCell>
                       <TableCell align="center" sx={{ fontWeight: 600, py: 0.6 }}>
-                        {Number(mouvement.quantite).toLocaleString("fr-FR")}
+                        {formaterNombre(mouvement.quantite, locale)}
                       </TableCell>
-                      <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.dossier_numero || "—"}</TableCell>
-                      <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.valide_par_nom || "—"}</TableCell>
+                      <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.dossier_numero || VALEUR_VIDE}</TableCell>
+                      <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.valide_par_nom || VALEUR_VIDE}</TableCell>
                     </TableRow>
                   ))}
                   {mouvements.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={6} align="center" sx={{ py: 3, color: "text.secondary" }}>
-                        Aucun mouvement enregistré pour le moment.
+                        {t("stock.aucunMouvement")}
                       </TableCell>
                     </TableRow>
                   )}
@@ -605,116 +617,119 @@ export default function StockPage() {
 
       <Dialog open={dialogueArticleOuvert} onClose={() => setDialogueArticleOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          {articleEnEdition ? "Modifier l'article" : "Nouvel article de stock"}
+          {articleEnEdition ? t("stock.modifierArticle") : t("stock.nouvelArticleTitre")}
           <IconButton onClick={() => setDialogueArticleOuvert(false)} size="small"><CloseIcon fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
-            <TextField label="Désignation générique" value={formulaireArticle.designation}
+            <TextField label={t("stock.designation")} value={formulaireArticle.designation}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, designation: e.target.value }))}
-              fullWidth required helperText="Unique en base (ex. « papier offset », « encre noire »)." />
-            <TextField label="Emplacement de stockage (RG32)" value={formulaireArticle.emplacement_stock}
+              fullWidth required helperText={t("stock.designationHelper")} />
+            <TextField label={t("stock.emplacementLabel")} value={formulaireArticle.emplacement_stock}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, emplacement_stock: e.target.value }))}
-              fullWidth helperText="Emplacement au magasin, ex. « Rayon 2 — étagère B »." />
+              fullWidth helperText={t("stock.emplacementHelper")} />
             <Stack direction="row" spacing={2}>
-              <TextField select label="Classe comptable" value={formulaireArticle.classe_comptable}
+              <TextField select label={t("stock.colonnes.classeComptable")} value={formulaireArticle.classe_comptable}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, classe_comptable: e.target.value }))} fullWidth>
-                {Object.entries(LIBELLES_CLASSE).map(([code, libelle]) => (
-                  <MenuItem key={code} value={code}>{libelle}</MenuItem>
+                {Object.keys(LIBELLES_CLASSE).map((code) => (
+                  <MenuItem key={code} value={code}>{tRef("stock.classes", code, LIBELLES_CLASSE)}</MenuItem>
                 ))}
               </TextField>
-              <TextField label="Unité" value={formulaireArticle.unite}
+              <TextField label={t("stock.uniteColonne")} value={formulaireArticle.unite}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, unite: e.target.value }))} fullWidth />
             </Stack>
-            <TextField select label="Type de papier" value={formulaireArticle.type_papier}
+            <TextField select label={t("stock.typePapierLabel")} value={formulaireArticle.type_papier}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_papier: e.target.value }))} fullWidth>
-              {Object.entries(LIBELLES_PAPIER).map(([code, libelle]) => (
-                <MenuItem key={code} value={code}>{libelle}</MenuItem>
+              {Object.keys(LIBELLES_PAPIER).map((code) => (
+                <MenuItem key={code} value={code}>{tRef("typesPapier", code, LIBELLES_PAPIER)}</MenuItem>
               ))}
             </TextField>
             <Stack direction="row" spacing={2}>
-              <TextField label="Type d'encre (optionnel)" value={formulaireArticle.type_encre}
+              <TextField label={t("stock.typeEncreLabel")} value={formulaireArticle.type_encre}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_encre: e.target.value }))} fullWidth />
-              <TextField label="Type de film (optionnel)" value={formulaireArticle.type_film}
+              <TextField label={t("stock.typeFilmLabel")} value={formulaireArticle.type_film}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_film: e.target.value }))} fullWidth />
             </Stack>
             <Stack direction="row" spacing={2}>
-              <TextField label="Coût unitaire (Ar)" type="number" value={formulaireArticle.cout_unitaire}
+              <TextField label={t("stock.coutUnitaire")} type="number" value={formulaireArticle.cout_unitaire}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, cout_unitaire: e.target.value }))}
                 fullWidth slotProps={{ htmlInput: { min: 0 } }} />
-              <TextField label="Seuil de sécurité" type="number" value={formulaireArticle.seuil_securite}
+              <TextField label={t("stock.seuilSecurite")} type="number" value={formulaireArticle.seuil_securite}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, seuil_securite: e.target.value }))}
                 fullWidth slotProps={{ htmlInput: { min: 0 } }} />
             </Stack>
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueArticleOuvert(false)}>Annuler</Button>
+          <Button onClick={() => setDialogueArticleOuvert(false)}>{t("commun.annuler")}</Button>
           <Button variant="contained" onClick={gererEnregistrementArticle}
             disabled={enCoursArticle || !formulaireArticle.designation.trim()}
             startIcon={enCoursArticle ? <CircularProgress size={16} color="inherit" /> : undefined}>
-            {enCoursArticle ? "Enregistrement…" : articleEnEdition ? "Modifier" : "Créer"}
+            {enCoursArticle ? t("commun.enregistrement") : articleEnEdition ? t("commun.modifier") : t("stock.creer")}
           </Button>
         </DialogActions>
       </Dialog>
 
       <Dialog open={dialogueMouvementOuvert} onClose={() => setDialogueMouvementOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          Mouvement de stock — {articleSelectionne?.designation}
+          {t("stock.dialogueMouvementTitre", { nom: articleSelectionne?.designation })}
           <IconButton onClick={() => setDialogueMouvementOuvert(false)} size="small"><CloseIcon fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
             <Alert severity="info">
-              Stock physique :{" "}
+              {t("stock.stockPhysique")}{" "}
               <strong>
-                {Number(articleSelectionne?.quantite_stock || 0).toLocaleString("fr-FR")}{" "}
+                {formaterNombre(articleSelectionne?.quantite_stock || 0, locale)}{" "}
                 {articleSelectionne?.unite}
               </strong>
               {" · "}
-              Réservé :{" "}
+              {t("stock.reserve")}{" "}
               <strong>
-                {Number(articleSelectionne?.quantite_reservee || 0).toLocaleString("fr-FR")}
+                {formaterNombre(articleSelectionne?.quantite_reservee || 0, locale)}
               </strong>
               {" · "}
-              Disponible :{" "}
+              {t("stock.disponible")}{" "}
               <strong>
-                {Number(
+                {formaterNombre(
                   articleSelectionne?.quantite_disponible
                     ?? (Number(articleSelectionne?.quantite_stock || 0)
                       - Number(articleSelectionne?.quantite_reservee || 0))
-                ).toLocaleString("fr-FR")}{" "}
+                )}{" "}
                 {articleSelectionne?.unite}
               </strong>
             </Alert>
-            <TextField select label="Type de mouvement" fullWidth value={typeMouvement}
+            <TextField select label={t("stock.typeMouvementLabel")} fullWidth value={typeMouvement}
               onChange={(e) => setTypeMouvement(e.target.value)}>
-              <MenuItem value="ENTREE">Entrée (approvisionnement)</MenuItem>
-              <MenuItem value="RESERVATION">Réservation (besoin dossier)</MenuItem>
-              <MenuItem value="SORTIE">Sortie (consommation production)</MenuItem>
+              <MenuItem value="ENTREE">{t("stock.entreeDetail")}</MenuItem>
+              <MenuItem value="RESERVATION">{t("stock.reservationDetail")}</MenuItem>
+              <MenuItem value="SORTIE">{t("stock.sortieDetail")}</MenuItem>
+              <MenuItem value="LIBERATION">{t("stock.liberationDetail")}</MenuItem>
             </TextField>
-            {(typeMouvement === "SORTIE" || typeMouvement === "RESERVATION") && (
-              <TextField select label="Dossier de fabrication lié" value={dossierMouvementId}
+            {(typeMouvement === "SORTIE" || typeMouvement === "RESERVATION" || typeMouvement === "LIBERATION") && (
+              <TextField select label={t("stock.dossierLie")} value={dossierMouvementId}
                 onChange={(e) => setDossierMouvementId(e.target.value)} fullWidth required={typeMouvement === "SORTIE"}
                 helperText={typeMouvement === "SORTIE"
-                  ? "Obligatoire pour une sortie (RG8) — rattache la consommation à un dossier."
-                  : "Recommandé : rattache la réservation au dossier de fabrication."}>
-                <MenuItem value="">{typeMouvement === "SORTIE" ? "— Choisir un dossier —" : "— Sans dossier —"}</MenuItem>
+                  ? t("stock.sortieDossierObligatoireDetail")
+                  : typeMouvement === "LIBERATION"
+                  ? t("stock.liberationDossierRecommande")
+                  : t("stock.reservationDossierRecommande")}>
+                <MenuItem value="">{typeMouvement === "SORTIE" ? t("stock.choisirDossier") : t("stock.sansDossier")}</MenuItem>
                 {dossiers.map((d) => (
                   <MenuItem key={d.id} value={d.id}>{d.numero_dossier} — {d.commande_numero || d.statut_production}</MenuItem>
                 ))}
               </TextField>
             )}
-            <TextField label="Quantité" type="number" fullWidth value={quantiteMouvement}
+            <TextField label={t("stock.quantite")} type="number" fullWidth value={quantiteMouvement}
               onChange={(e) => setQuantiteMouvement(e.target.value)} slotProps={{ htmlInput: { min: 1 } }} />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueMouvementOuvert(false)}>Annuler</Button>
+          <Button onClick={() => setDialogueMouvementOuvert(false)}>{t("commun.annuler")}</Button>
           <Button variant="contained" onClick={() => setConfirmationMouvement(true)}
             disabled={enCoursMouvement || !quantiteMouvement || Number(quantiteMouvement) <= 0}
             startIcon={enCoursMouvement ? <CircularProgress size={16} color="inherit" /> : undefined}>
-            {enCoursMouvement ? "Enregistrement…" : "Enregistrer"}
+            {enCoursMouvement ? t("commun.enregistrement") : t("commun.enregistrer")}
           </Button>
         </DialogActions>
       </Dialog>
@@ -722,22 +737,30 @@ export default function StockPage() {
       <ConfirmDialog
         ouvert={confirmationMouvement}
         titre={
-          typeMouvement === "ENTREE" ? "Enregistrer cette entrée ?"
-            : typeMouvement === "RESERVATION" ? "Enregistrer cette réservation ?"
-            : "Enregistrer cette sortie ?"
+          typeMouvement === "ENTREE" ? t("stock.confirmerEntree")
+            : typeMouvement === "RESERVATION" ? t("stock.confirmerReservation")
+            : typeMouvement === "LIBERATION" ? t("stock.confirmerLiberation")
+            : t("stock.confirmerSortie")
         }
         icone={<SwapVertIcon sx={{ fontSize: 24 }} />}
-        couleur={typeMouvement === "ENTREE" ? "success" : typeMouvement === "RESERVATION" ? "info" : "warning"}
-        texteConfirmer="Enregistrer"
+        couleur={
+          typeMouvement === "ENTREE" ? "success"
+            : typeMouvement === "RESERVATION" ? "info"
+            : typeMouvement === "LIBERATION" ? "secondary"
+            : "warning"
+        }
+        texteConfirmer={t("commun.enregistrer")}
         enCours={enCoursMouvement}
         onConfirmer={gererMouvement}
         onAnnuler={() => setConfirmationMouvement(false)}
         message={
           typeMouvement === "ENTREE"
-            ? `Ajouter ${quantiteMouvement || "…"} ${articleSelectionne?.unite} au stock de « ${articleSelectionne?.designation} » ? Un mouvement est définitif et tracé (RG8-RG11).`
+            ? t("stock.messageEntree", { q: quantiteMouvement || "…", u: articleSelectionne?.unite, nom: articleSelectionne?.designation })
             : typeMouvement === "RESERVATION"
-            ? `Réserver ${quantiteMouvement || "…"} ${articleSelectionne?.unite} de « ${articleSelectionne?.designation} » (diminue la quantité disponible, pas le stock physique) ?`
-            : `Retirer ${quantiteMouvement || "…"} ${articleSelectionne?.unite} du stock de « ${articleSelectionne?.designation} » ? Un mouvement est définitif et tracé (RG8-RG11).`
+            ? t("stock.messageReservation", { q: quantiteMouvement || "…", u: articleSelectionne?.unite, nom: articleSelectionne?.designation })
+            : typeMouvement === "LIBERATION"
+            ? t("stock.messageLiberation", { q: quantiteMouvement || "…", u: articleSelectionne?.unite, nom: articleSelectionne?.designation })
+            : t("stock.messageSortie", { q: quantiteMouvement || "…", u: articleSelectionne?.unite, nom: articleSelectionne?.designation })
         }
       />
     </Box>

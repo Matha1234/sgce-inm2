@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.utils import timezone
 
 
 class Utilisateur(AbstractUser):
@@ -36,11 +39,30 @@ class Utilisateur(AbstractUser):
         default="",
         help_text="Numero de telephone de l'utilisateur.",
     )
+    derniere_activite = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Horodatage de la dernière requête authentifiée de l'utilisateur, "
+            "utilisé pour l'indicateur de présence « en ligne »."
+        ),
+    )
+
+    # Durée pendant laquelle un utilisateur est considéré comme en ligne
+    # après sa dernière activité (le frontend interroge l'API toutes les 30 s).
+    FENETRE_EN_LIGNE = timedelta(minutes=5)
 
     class Meta:
         db_table = "utilisateurs"
         verbose_name = "Utilisateur"
         verbose_name_plural = "Utilisateurs"
+
+    @property
+    def est_en_ligne(self):
+        """Vrai si le compte est actif et a eu une activité récente."""
+        if not self.is_active or not self.derniere_activite:
+            return False
+        return timezone.now() - self.derniere_activite <= self.FENETRE_EN_LIGNE
 
     def __str__(self):
         return f"{self.get_full_name() or self.username} ({self.get_role_display()})"

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AppBar, Avatar, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
+  AppBar, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, Divider, Drawer, IconButton, keyframes, List, ListItemButton, ListItemIcon,
   ListItemText, Menu, MenuItem, Stack, Toolbar, Tooltip, Typography,
 } from "@mui/material";
@@ -8,6 +8,7 @@ import MenuIcon from "@mui/icons-material/Menu";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 import AssignmentIcon from "@mui/icons-material/Assignment";
+import BusinessIcon from "@mui/icons-material/Business";
 import PrecisionManufacturingIcon from "@mui/icons-material/PrecisionManufacturing";
 import Inventory2Icon from "@mui/icons-material/Inventory2";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
@@ -54,7 +55,12 @@ import {
 import { listerMessagesRecus } from "../api/messagerieApi";
 import { COULEURS_ROLES, LIBELLES_ROLES } from "../constants/roles";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import AvatarStatut from "../components/common/AvatarStatut";
+import SelecteurLangue from "../components/common/SelecteurLangue";
 import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDateLongue, VALEUR_VIDE } from "../i18n/formatters";
+import { urlMedia } from "../utils/media";
 import logoInm from "../assets/logo-inm.png";
 
 const LARGEUR_SIDEBAR_OUVERTE = 180;
@@ -80,19 +86,19 @@ const sideItemIn = keyframes`
 
 const HAUTEUR_NAV = { xs: 44, sm: 46 };
 
-
 const ELEMENTS_MENU = [
-  { label: "Tableau de bord", to: "/", icon: <DashboardIcon />, roles: null },
-  { label: "Commandes", to: "/commandes", icon: <AssignmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { label: "Devis", to: "/devis", icon: <RequestQuoteIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { label: "Estimation IA", to: "/estimations", icon: <PsychologyIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { label: "Production", to: "/dossiers", icon: <PrecisionManufacturingIcon />, roles: ["ADMIN", "CHEF_ATELIER", "AGENT_SDO"] },
-  { label: "Stock", to: "/stock", icon: <Inventory2Icon />, roles: ["ADMIN", "MAGASINIER"] },
-  { label: "Facturation", to: "/factures", icon: <ReceiptLongIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { label: "Rentabilité", to: "/rentabilite", icon: <AssessmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { label: "Utilisateurs", to: "/utilisateurs", icon: <PeopleIcon />, roles: ["ADMIN"] },
-  { label: "Catalogue", to: "/catalogue", icon: <CategoryIcon />, roles: ["ADMIN"] },
-  { label: "Paramètres", to: "/parametres", icon: <SettingsIcon />, roles: null },
+  { cle: "nav.tableauDeBord", to: "/", icon: <DashboardIcon />, roles: null },
+  { cle: "nav.commandes", to: "/commandes", icon: <AssignmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.clients", to: "/clients", icon: <BusinessIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.devis", to: "/devis", icon: <RequestQuoteIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.estimations", to: "/estimations", icon: <PsychologyIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.production", to: "/dossiers", icon: <PrecisionManufacturingIcon />, roles: ["ADMIN", "CHEF_ATELIER", "AGENT_SDO"] },
+  { cle: "nav.stock", to: "/stock", icon: <Inventory2Icon />, roles: ["ADMIN", "MAGASINIER"] },
+  { cle: "nav.facturation", to: "/factures", icon: <ReceiptLongIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.rentabilite", to: "/rentabilite", icon: <AssessmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
+  { cle: "nav.utilisateurs", to: "/utilisateurs", icon: <PeopleIcon />, roles: ["ADMIN"] },
+  { cle: "nav.catalogue", to: "/catalogue", icon: <CategoryIcon />, roles: ["ADMIN"] },
+  { cle: "nav.parametres", to: "/parametres", icon: <SettingsIcon />, roles: null },
 ];
 
 const ICONES_CATEGORIE_NOTIF = {
@@ -121,16 +127,12 @@ function nomComplet(utilisateur) {
   return complet || utilisateur.username;
 }
 
-function formaterDate(valeur) {
-  if (!valeur) return "—";
-  return new Date(valeur).toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
-}
-
 export default function AppLayout() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { afficherSucces } = useNotifier();
-  const { utilisateur } = useSelector((state) => state.auth);
+  const { t, tRef, locale } = useLangue();
+  const { utilisateur, estAuthentifie } = useSelector((state) => state.auth);
   const { liste: notifications, nonLues } = useSelector((state) => state.notifications);
   const mode = useSelector((state) => state.theme.mode);
 
@@ -178,16 +180,38 @@ export default function AppLayout() {
     }
   };
 
+  // Polling uniquement si authentifié — évite les 401 en boucle après logout
   useEffect(() => {
-    chargerNotifications();
-    chargerMessages();
-    const intervalle = setInterval(() => {
-      chargerNotifications();
-      chargerMessages();
-    }, 30000);
-    return () => clearInterval(intervalle);
+    if (!estAuthentifie) {
+      return undefined;
+    }
+
+    let actif = true;
+
+    // Notifications et messages sont indépendants : les charger en
+    // parallèle évite d'additionner leur latence à chaque cycle.
+    const lancer = async () => {
+      if (!actif || document.hidden) return;
+      await Promise.allSettled([chargerNotifications(), chargerMessages()]);
+    };
+
+    lancer();
+    const intervalle = setInterval(lancer, 30000);
+
+    // Rafraîchit dès que l'onglet redevient visible (le polling est suspendu
+    // en arrière-plan pour ne pas charger le serveur inutilement).
+    const surVisibilite = () => {
+      if (!document.hidden) lancer();
+    };
+    document.addEventListener("visibilitychange", surVisibilite);
+
+    return () => {
+      actif = false;
+      clearInterval(intervalle);
+      document.removeEventListener("visibilitychange", surVisibilite);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [estAuthentifie]);
 
   useEffect(() => {
     const brut = sessionStorage.getItem(CLE_EVENEMENT_AUTH);
@@ -227,7 +251,7 @@ export default function AppLayout() {
     try {
       await apiSupprimerNotification(id);
     } catch {
-      // pas bloquant : la notification reste supprimée côté interface
+      // pas bloquant
     }
   };
 
@@ -241,9 +265,9 @@ export default function AppLayout() {
     dispatch(viderNotifications());
     try {
       await apiSupprimerToutesNotifications();
-      afficherSucces("Toutes les notifications ont été supprimées.");
+      afficherSucces(t("navbar.notificationsSupprimees"));
     } catch {
-      // pas bloquant : la liste est déjà vidée côté interface
+      // pas bloquant
     }
   };
 
@@ -256,10 +280,11 @@ export default function AppLayout() {
     setDialogueDeconnexionOuvert(false);
   };
 
+  // Hard redirect : coupe polling, requêtes en cours et état bloqué
   const confirmerDeconnexion = () => {
     setDialogueDeconnexionOuvert(false);
     dispatch(logout());
-    navigate("/login", { replace: true });
+    window.location.assign("/login");
   };
 
   const gererChoixPhoto = () => {
@@ -274,9 +299,9 @@ export default function AppLayout() {
     try {
       const utilisateurMisAJour = await mettreAJourPhotoProfil(fichier);
       dispatch(setUtilisateur(utilisateurMisAJour));
-      afficherSucces("Photo de profil mise à jour avec succès.");
+      afficherSucces(t("navbar.photoMiseAJour"));
     } catch {
-      // pas bloquant : la photo precedente (ou les initiales) reste affichee
+      // pas bloquant
     } finally {
       setTeleversementPhoto(false);
     }
@@ -292,10 +317,11 @@ export default function AppLayout() {
 
   const couleurAvatar = COULEURS_ROLES[utilisateur?.role] || "#455A64";
 
+  // Libellé traduit du rôle, avec repli sur la constante française.
+  const libelleRole = (role) => tRef("roles", role, LIBELLES_ROLES) || VALEUR_VIDE;
+
   return (
     <Box sx={{ display: "flex", height: "100vh", overflow: "hidden", bgcolor: "background.default" }}>
-      {/* ===== Barre supérieure ===== */}
-      {/* Navbar 2 — bleu nuit + liseré animé */}
       <AppBar
         position="fixed"
         elevation={0}
@@ -359,7 +385,7 @@ export default function AppLayout() {
                 SGCFC-INM
               </Typography>
               <Typography sx={{ fontSize: 9, lineHeight: 1.15, color: "rgba(255,255,255,0.7)", letterSpacing: 0.2 }} noWrap>
-                Imprimerie Nationale de Madagascar
+                {t("app.organisation")}
               </Typography>
             </Box>
           </Stack>
@@ -382,7 +408,8 @@ export default function AppLayout() {
               },
             }}
           >
-            <Tooltip title="Notifications">
+            <SelecteurLangue variante="navbar" />
+            <Tooltip title={t("navbar.notifications")}>
               <IconButton color="inherit" size="small" onClick={(e) => setAncrageNotifs(e.currentTarget)}>
                 <Badge badgeContent={nonLues} color="error">
                   {nonLues > 0 ? <NotificationsIcon fontSize="small" /> : <NotificationsNoneIcon fontSize="small" />}
@@ -404,22 +431,22 @@ export default function AppLayout() {
                 <Stack direction="row" alignItems="center" spacing={1}>
                   <NotificationsIcon fontSize="small" color="action" />
                   <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                    Notifications
+                    {t("navbar.notifications")}
                   </Typography>
                   {nonLues > 0 && (
-                    <Chip label={`${nonLues} non lue${nonLues > 1 ? "s" : ""}`} size="small" color="error" />
+                    <Chip label={t("navbar.nonLues", { n: nonLues, s: nonLues > 1 ? "s" : "" })} size="small" color="error" />
                   )}
                 </Stack>
                 <Stack direction="row" spacing={0.5}>
                   {nonLues > 0 && (
-                    <Tooltip title="Tout marquer comme lu">
+                    <Tooltip title={t("navbar.toutMarquerLu")}>
                       <IconButton size="small" onClick={gererToutMarquerLu}>
                         <DoneAllIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>
                   )}
                   {notifications.length > 0 && (
-                    <Tooltip title="Supprimer toutes les notifications">
+                    <Tooltip title={t("navbar.supprimerNotifications")}>
                       <IconButton size="small" color="error" onClick={demanderViderNotifications}>
                         <DeleteSweepIcon fontSize="small" />
                       </IconButton>
@@ -432,7 +459,7 @@ export default function AppLayout() {
                 <Box sx={{ px: 2, py: 3, textAlign: "center" }}>
                   <NotificationsNoneIcon sx={{ fontSize: 36, color: "text.disabled", mb: 1 }} />
                   <Typography variant="body2" color="text.secondary">
-                    Aucune notification
+                    {t("navbar.aucuneNotification")}
                   </Typography>
                 </Box>
               )}
@@ -449,7 +476,7 @@ export default function AppLayout() {
                         px: 1.5,
                         borderLeft: "3px solid",
                         borderLeftColor: notification.lue ? "transparent" : "primary.main",
-                        bgcolor: notification.lue ? "transparent" : (t) => alpha(t.palette.primary.main, 0.14),
+                        bgcolor: notification.lue ? "transparent" : (th) => alpha(th.palette.primary.main, 0.14),
                         "&:hover .bouton-supprimer-notif": { opacity: 1 },
                       }}
                     >
@@ -486,11 +513,11 @@ export default function AppLayout() {
                             sx={{ height: 18, fontSize: 10 }}
                           />
                           <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10.5 }}>
-                            {new Date(notification.date_envoi).toLocaleString("fr-FR")}
+                            {new Date(notification.date_envoi).toLocaleString(locale)}
                           </Typography>
                         </Stack>
                       </Box>
-                      <Tooltip title="Supprimer">
+                      <Tooltip title={t("commun.supprimer")}>
                         <IconButton
                           size="small"
                           className="bouton-supprimer-notif"
@@ -507,14 +534,14 @@ export default function AppLayout() {
               </Box>
             </Menu>
 
-            <Tooltip title="Messagerie">
+            <Tooltip title={t("navbar.messagerie")}>
               <IconButton color="inherit" size="small" onClick={(e) => setAncrageMessages(e.currentTarget)}>
                 <Badge badgeContent={messagesNonLus} color="error">
                   <MailOutlineIcon fontSize="small" />
                 </Badge>
               </IconButton>
             </Tooltip>
-            <Tooltip title={mode === "clair" ? "Passer en mode sombre" : "Passer en mode clair"}>
+            <Tooltip title={mode === "clair" ? t("navbar.modeSombre") : t("navbar.modeClair")}>
               <IconButton color="inherit" size="small" onClick={() => dispatch(basculerMode())}>
                 {mode === "clair" ? <DarkModeIcon fontSize="small" /> : <LightModeIcon fontSize="small" />}
               </IconButton>
@@ -534,10 +561,10 @@ export default function AppLayout() {
                 <Stack direction="row" alignItems="center" spacing={1}>
                   <MailOutlineIcon fontSize="small" color="action" />
                   <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                    Messagerie
+                    {t("navbar.messagerie")}
                   </Typography>
                   {messagesNonLus > 0 && (
-                    <Chip label={`${messagesNonLus} non lu${messagesNonLus > 1 ? "s" : ""}`} size="small" color="error" />
+                    <Chip label={t("navbar.nonLus", { n: messagesNonLus, s: messagesNonLus > 1 ? "s" : "" })} size="small" color="error" />
                   )}
                 </Stack>
               </Box>
@@ -546,7 +573,7 @@ export default function AppLayout() {
                 <Box sx={{ px: 2, py: 3, textAlign: "center" }}>
                   <MailOutlineIcon sx={{ fontSize: 36, color: "text.disabled", mb: 1 }} />
                   <Typography variant="body2" color="text.secondary">
-                    Aucun message
+                    {t("navbar.aucunMessage")}
                   </Typography>
                 </Box>
               )}
@@ -563,7 +590,7 @@ export default function AppLayout() {
                         px: 1.5,
                         borderLeft: "3px solid",
                         borderLeftColor: message.lu ? "transparent" : "primary.main",
-                        bgcolor: message.lu ? "transparent" : (t) => alpha(t.palette.primary.main, 0.14),
+                        bgcolor: message.lu ? "transparent" : (th) => alpha(th.palette.primary.main, 0.14),
                       }}
                     >
                       <Box sx={{ mt: 0.4, color: message.lu ? "text.disabled" : "primary.main", display: "flex" }}>
@@ -581,14 +608,14 @@ export default function AppLayout() {
                               fontSize: 13,
                             }}
                           >
-                            {message.expediteur_nom || message.expediteur || "Expéditeur inconnu"}
+                            {message.expediteur_nom || message.expediteur || t("navbar.expediteurInconnu")}
                           </Typography>
                         </Stack>
                         <Typography variant="body2" noWrap sx={{ fontSize: 12.5, color: "text.secondary" }}>
-                          {message.sujet || message.titre || "(Sans objet)"}
+                          {message.sujet || message.titre || t("navbar.sansObjet")}
                         </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10.5 }}>
-                          {message.date_envoi ? new Date(message.date_envoi).toLocaleString("fr-FR") : ""}
+                          {message.date_envoi ? new Date(message.date_envoi).toLocaleString(locale) : ""}
                         </Typography>
                       </Box>
                     </MenuItem>
@@ -604,7 +631,7 @@ export default function AppLayout() {
                 }}
                 sx={{ justifyContent: "center", py: 1, color: "primary.main", fontWeight: 600, fontSize: 13 }}
               >
-                Voir tous les messages
+                {t("navbar.voirTousMessages")}
               </MenuItem>
             </Menu>
 
@@ -636,8 +663,10 @@ export default function AppLayout() {
                 },
               }}
             >
-              <Avatar
-                src={utilisateur?.photo || undefined}
+              <AvatarStatut
+                enLigne={estAuthentifie}
+                src={urlMedia(utilisateur?.photo)}
+                badgeSx={{ width: "8px", height: "8px", minWidth: "8px" }}
                 sx={{
                   width: 26,
                   height: 26,
@@ -647,13 +676,13 @@ export default function AppLayout() {
                 }}
               >
                 {initialesUtilisateur(utilisateur)}
-              </Avatar>
+              </AvatarStatut>
               <Box sx={{ display: { xs: "none", md: "block" }, minWidth: 0, maxWidth: 120 }}>
                 <Typography sx={{ color: "#fff", fontWeight: 700, fontSize: 11.5, lineHeight: 1.15 }} noWrap>
                   {nomComplet(utilisateur)}
                 </Typography>
                 <Typography sx={{ color: "rgba(255,255,255,0.7)", fontSize: 9, lineHeight: 1.1 }} noWrap>
-                  {LIBELLES_ROLES[utilisateur?.role] || utilisateur?.role}
+                  {libelleRole(utilisateur?.role)}
                 </Typography>
               </Box>
               <KeyboardArrowDownIcon sx={{ display: { xs: "none", md: "block" }, fontSize: 14, color: "rgba(255,255,255,0.75)" }} />
@@ -671,13 +700,16 @@ export default function AppLayout() {
                 }}
               >
                 <Box sx={{ position: "relative", mb: 1 }}>
-                  <Avatar
-                    src={utilisateur?.photo || undefined}
+                  <AvatarStatut
+                    enLigne={estAuthentifie}
+                    src={urlMedia(utilisateur?.photo)}
+                    anchorOrigin={{ vertical: "top", horizontal: "right" }}
+                    badgeSx={{ width: "13px", height: "13px", minWidth: "13px" }}
                     sx={{ width: 60, height: 60, bgcolor: couleurAvatar, fontSize: 22 }}
                   >
                     {initialesUtilisateur(utilisateur)}
-                  </Avatar>
-                  <Tooltip title="Changer la photo de profil">
+                  </AvatarStatut>
+                  <Tooltip title={t("navbar.changerPhoto")}>
                     <IconButton
                       size="small"
                       onClick={gererChoixPhoto}
@@ -707,7 +739,7 @@ export default function AppLayout() {
                   {nomComplet(utilisateur)}
                 </Typography>
                 <Chip
-                  label={LIBELLES_ROLES[utilisateur?.role] || utilisateur?.role}
+                  label={libelleRole(utilisateur?.role)}
                   size="small"
                   sx={{ bgcolor: couleurAvatar, color: "#fff", fontWeight: 500, mt: 0.75 }}
                 />
@@ -719,7 +751,7 @@ export default function AppLayout() {
                     <AccountCircleIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                        Identifiant
+                        {t("navbar.identifiant")}
                       </Typography>
                       <Typography variant="body2" noWrap>{utilisateur?.username || "—"}</Typography>
                     </Box>
@@ -728,7 +760,7 @@ export default function AppLayout() {
                     <AlternateEmailIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                        Email
+                        {t("navbar.email")}
                       </Typography>
                       <Typography variant="body2" noWrap>{utilisateur?.email || "—"}</Typography>
                     </Box>
@@ -737,10 +769,10 @@ export default function AppLayout() {
                     <BadgeIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                        Rôle
+                        {t("navbar.role")}
                       </Typography>
                       <Typography variant="body2" noWrap>
-                        {LIBELLES_ROLES[utilisateur?.role] || utilisateur?.role || "—"}
+                        {libelleRole(utilisateur?.role)}
                       </Typography>
                     </Box>
                   </Stack>
@@ -748,9 +780,9 @@ export default function AppLayout() {
                     <EventAvailableIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                        Membre depuis
+                        {t("navbar.membreDepuis")}
                       </Typography>
-                      <Typography variant="body2" noWrap>{formaterDate(utilisateur?.date_joined)}</Typography>
+                      <Typography variant="body2" noWrap>{formaterDateLongue(utilisateur?.date_joined, locale)}</Typography>
                     </Box>
                   </Stack>
                 </Stack>
@@ -760,14 +792,13 @@ export default function AppLayout() {
                 <ListItemIcon sx={{ color: "error.main" }}>
                   <LogoutIcon fontSize="small" />
                 </ListItemIcon>
-                Déconnexion
+                {t("navbar.deconnexion")}
               </MenuItem>
             </Menu>
           </Stack>
         </Toolbar>
       </AppBar>
 
-      {/* ===== Sidebar v1 — claire, barre + point éloigné du libellé ===== */}
       <Drawer
         variant="permanent"
         sx={{
@@ -845,15 +876,14 @@ export default function AppLayout() {
                 to={item.to}
                 end={item.to === "/"}
                 sx={{
-                  /* menu compact : icônes/textes plus petits, moins d'espace */
-                  minHeight: 38,
-                  py: 0.35,
-                  mb: 1,
+                  minHeight: 34,
+                  py: 0.3,
+                  mb: 0.6,
                   borderRadius: 1.25,
                   justifyContent: sidebarOuverte ? "flex-start" : "center",
-                  px: sidebarOuverte ? 0.85 : 0.4,
+                  px: sidebarOuverte ? 0.75 : 0.4,
                   pr: sidebarOuverte ? 2.5 : 0.4,
-                  gap: 0.65,
+                  gap: 0.5,
                   color: "text.secondary",
                   position: "relative",
                   overflow: "hidden",
@@ -870,7 +900,6 @@ export default function AppLayout() {
                     fontWeight: 700,
                     boxShadow: (th) => `inset 3px 0 0 ${th.palette.primary.main}`,
                     "& .MuiListItemIcon-root": { color: "primary.main" },
-                    /* point collé au bord droit de la sidebar */
                     "&::after": sidebarOuverte
                       ? {
                           content: '""',
@@ -888,7 +917,6 @@ export default function AppLayout() {
                   },
                   "& .MuiListItemText-root": {
                     margin: 0,
-                    /* espace réservé entre le libellé et le point */
                     pr: sidebarOuverte ? 2 : 0,
                     maxWidth: sidebarOuverte ? "calc(100% - 12px)" : "100%",
                   },
@@ -899,16 +927,16 @@ export default function AppLayout() {
                     minWidth: 0,
                     justifyContent: "center",
                     color: "inherit",
-                    "& .MuiSvgIcon-root": { fontSize: 16 },
+                    "& .MuiSvgIcon-root": { fontSize: 14 },
                   }}
                 >
                   {item.icon}
                 </ListItemIcon>
                 {sidebarOuverte && (
                   <ListItemText
-                    primary={item.label}
+                    primary={t(item.cle)}
                     primaryTypographyProps={{
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: 600,
                       noWrap: true,
                       lineHeight: 1.2,
@@ -920,7 +948,7 @@ export default function AppLayout() {
             return sidebarOuverte ? (
               bouton
             ) : (
-              <Tooltip key={item.to} title={item.label} placement="right">
+              <Tooltip key={item.to} title={t(item.cle)} placement="right">
                 {bouton}
               </Tooltip>
             );
@@ -941,21 +969,23 @@ export default function AppLayout() {
         >
           {sidebarOuverte ? (
             <Stack direction="row" alignItems="center" spacing={0.85}>
-              <Avatar
-                src={utilisateur?.photo || undefined}
+              <AvatarStatut
+                enLigne={estAuthentifie}
+                src={urlMedia(utilisateur?.photo)}
+                badgeSx={{ width: "9px", height: "9px", minWidth: "9px" }}
                 sx={{ width: 28, height: 28, bgcolor: couleurAvatar, fontSize: 11.5 }}
               >
                 {initialesUtilisateur(utilisateur)}
-              </Avatar>
+              </AvatarStatut>
               <Box sx={{ flexGrow: 1, minWidth: 0 }}>
                 <Typography sx={{ fontWeight: 700, fontSize: 12, lineHeight: 1.2 }} noWrap>
                   {nomComplet(utilisateur)}
                 </Typography>
                 <Typography sx={{ fontSize: 10, color: "text.secondary", lineHeight: 1.2 }} noWrap>
-                  {LIBELLES_ROLES[utilisateur?.role] || utilisateur?.role}
+                  {libelleRole(utilisateur?.role)}
                 </Typography>
               </Box>
-              <Tooltip title="Déconnexion">
+              <Tooltip title={t("navbar.deconnexion")}>
                 <IconButton size="small" onClick={demanderDeconnexion} sx={{ color: "error.main", p: 0.4 }}>
                   <LogoutIcon sx={{ fontSize: 16 }} />
                 </IconButton>
@@ -964,14 +994,16 @@ export default function AppLayout() {
           ) : (
             <Stack alignItems="center" spacing={0.5}>
               <Tooltip title={nomComplet(utilisateur)} placement="right">
-                <Avatar
-                  src={utilisateur?.photo || undefined}
+                <AvatarStatut
+                  enLigne={estAuthentifie}
+                  src={urlMedia(utilisateur?.photo)}
+                  badgeSx={{ width: "9px", height: "9px", minWidth: "9px" }}
                   sx={{ width: 28, height: 28, bgcolor: couleurAvatar, fontSize: 11.5 }}
                 >
                   {initialesUtilisateur(utilisateur)}
-                </Avatar>
+                </AvatarStatut>
               </Tooltip>
-              <Tooltip title="Déconnexion" placement="right">
+              <Tooltip title={t("navbar.deconnexion")} placement="right">
                 <IconButton size="small" onClick={demanderDeconnexion} sx={{ color: "error.main", p: 0.35 }}>
                   <LogoutIcon sx={{ fontSize: 16 }} />
                 </IconButton>
@@ -981,7 +1013,6 @@ export default function AppLayout() {
         </Box>
       </Drawer>
 
-      {/* ===== Contenu principal ===== */}
       <Box
         component="main"
         sx={{
@@ -1006,20 +1037,22 @@ export default function AppLayout() {
             <>
               <WavingHandIcon sx={{ fontSize: 48, color: "primary.main", mb: 1 }} />
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                Bienvenue{evenementAuth?.nom ? `, ${evenementAuth.nom}` : ""} !
+                {evenementAuth?.nom
+                  ? t("accueil.bienvenueNom", { nom: evenementAuth.nom })
+                  : t("accueil.bienvenue")}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                Vous êtes connecté avec succès au SGCFC-INM.
+                {t("accueil.connecte")}
               </Typography>
             </>
           ) : (
             <>
               <CheckCircleIcon sx={{ fontSize: 48, color: "success.main", mb: 1 }} />
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                Déconnexion réussie
+                {t("deconnexion.reussie")}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                À bientôt sur le SGCFC-INM.
+                {t("deconnexion.aBientot")}
               </Typography>
             </>
           )}
@@ -1033,11 +1066,14 @@ export default function AppLayout() {
 
       <ConfirmDialog
         ouvert={confirmationViderNotifs}
-        titre="Effacer toutes les notifications ?"
-        message={`${notifications.length} notification${notifications.length > 1 ? "s" : ""} seront définitivement supprimées. Cette action est irréversible.`}
+        titre={t("deconnexion.effacerTitre")}
+        message={t("deconnexion.effacerMessage", {
+          n: notifications.length,
+          s: notifications.length > 1 ? "s" : "",
+        })}
         icone={<DeleteSweepIcon />}
         couleur="error"
-        texteConfirmer="Tout effacer"
+        texteConfirmer={t("deconnexion.toutEffacer")}
         onConfirmer={gererViderNotifications}
         onAnnuler={() => setConfirmationViderNotifs(false)}
       />
@@ -1049,16 +1085,16 @@ export default function AppLayout() {
       >
         <DialogContent sx={{ textAlign: "center", py: 4 }}>
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
-            Confirmer la déconnexion
+            {t("deconnexion.confirmerTitre")}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Voulez-vous vraiment vous déconnecter de votre session, {nomComplet(utilisateur)} ?
+            {t("deconnexion.confirmerMessage", { nom: nomComplet(utilisateur) })}
           </Typography>
         </DialogContent>
         <DialogActions sx={{ justifyContent: "center", pb: 3, gap: 1 }}>
-          <Button onClick={annulerDeconnexion}>Annuler</Button>
+          <Button onClick={annulerDeconnexion}>{t("commun.annuler")}</Button>
           <Button onClick={confirmerDeconnexion} variant="contained" color="error" startIcon={<LogoutIcon />}>
-            Confirmer
+            {t("commun.confirmer")}
           </Button>
         </DialogActions>
       </Dialog>

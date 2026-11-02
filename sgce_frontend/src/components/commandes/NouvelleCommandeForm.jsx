@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert, Box, Button, Divider, MenuItem, Stack, TextField, Typography,
 } from "@mui/material";
@@ -6,23 +6,8 @@ import AddCircleOutlinedIcon from "@mui/icons-material/AddCircleOutlined";
 
 import { creerCommande, creerOrganisme, listerOrganismes } from "../../api/commandesApi";
 import { useNotifier } from "../common/Notifier";
+import { useLangue } from "../../i18n/LangueProvider";
 import { LIBELLES_NATURE_COMMANDE } from "../../constants/roles";
-
-const TYPES_DOCUMENT = [
-  { value: "JOURNAL_OFFICIEL", label: "Journal officiel" },
-  { value: "BULLETIN_ANNONCES", label: "Bulletin d'annonces légales" },
-  { value: "FORMULAIRE_ADMINISTRATIF", label: "Formulaire administratif" },
-  { value: "CACHET_ADMINISTRATIF", label: "Cachet administratif" },
-  { value: "DOCUMENT_FIDUCIAIRE", label: "Document fiduciaire" },
-  { value: "AUTRE", label: "Autre" },
-];
-
-const TYPES_ORGANISME = [
-  { value: "MINISTERE", label: "Ministère" },
-  { value: "COLLECTIVITE", label: "Collectivité territoriale" },
-  { value: "ETABLISSEMENT_PUBLIC", label: "Établissement public" },
-  { value: "PARTICULIER", label: "Particulier" },
-];
 
 /**
  * Contenu du formulaire de création de commande, pensé pour être affiché
@@ -34,6 +19,23 @@ const TYPES_ORGANISME = [
  */
 export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   const { afficherSucces } = useNotifier();
+  const { t } = useLangue();
+
+  const TYPES_DOCUMENT = useMemo(() => [
+    { value: "JOURNAL_OFFICIEL", label: t("commandes.form.typesDocument.JOURNAL_OFFICIEL") },
+    { value: "BULLETIN_ANNONCES", label: t("commandes.form.typesDocument.BULLETIN_ANNONCES") },
+    { value: "FORMULAIRE_ADMINISTRATIF", label: t("commandes.form.typesDocument.FORMULAIRE_ADMINISTRATIF") },
+    { value: "CACHET_ADMINISTRATIF", label: t("commandes.form.typesDocument.CACHET_ADMINISTRATIF") },
+    { value: "DOCUMENT_FIDUCIAIRE", label: t("commandes.form.typesDocument.DOCUMENT_FIDUCIAIRE") },
+    { value: "AUTRE", label: t("commandes.form.typesDocument.AUTRE") },
+  ], [t]);
+
+  const TYPES_ORGANISME = useMemo(() => [
+    { value: "MINISTERE", label: t("typesOrganisme.MINISTERE") },
+    { value: "COLLECTIVITE", label: t("typesOrganisme.COLLECTIVITE") },
+    { value: "ETABLISSEMENT_PUBLIC", label: t("typesOrganisme.ETABLISSEMENT_PUBLIC") },
+    { value: "PARTICULIER", label: t("typesOrganisme.PARTICULIER") },
+  ], [t]);
   const [organismes, setOrganismes] = useState([]);
   const [organismeId, setOrganismeId] = useState("");
   const [nouvelOrganisme, setNouvelOrganisme] = useState({
@@ -46,6 +48,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   const [quantite, setQuantite] = useState(1);
   const [atelier, setAtelier] = useState("SPA");
   const [delaiContractuel, setDelaiContractuel] = useState("");
+  const [livraisonSouhaitee, setLivraisonSouhaitee] = useState("");
 
   const [erreur, setErreur] = useState("");
   const [enCours, setEnCours] = useState(false);
@@ -53,7 +56,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   useEffect(() => {
     listerOrganismes()
       .then((d) => setOrganismes(Array.isArray(d) ? d : d.results || []))
-      .catch(() => setErreur("Impossible de charger la liste des organismes."));
+      .catch(() => setErreur(t("commandes.form.erreurOrganismes")));
   }, []);
 
   const gererCreationOrganisme = async () => {
@@ -66,9 +69,9 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       setNouvelOrganisme({
         nom: "", type: "MINISTERE", adresse: "", nif_stat: "", telephone: "", email: "", contact_principal: "",
       });
-      afficherSucces(`Organisme « ${organisme.nom} » créé avec succès.`);
+      afficherSucces(t("commandes.form.succesOrganisme", { nom: organisme.nom }));
     } catch {
-      setErreur("Impossible de créer cet organisme.");
+      setErreur(t("commandes.form.erreurOrganisme"));
     }
   };
 
@@ -77,7 +80,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
     setErreur("");
 
     if (!organismeId) {
-      setErreur("Veuillez sélectionner un organisme client.");
+      setErreur(t("commandes.form.erreurSelectionOrganisme"));
       return;
     }
 
@@ -90,6 +93,10 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         quantite: Number(quantite),
         atelier,
         delai_contractuel: delaiContractuel || null,
+        // Champ prévu par le modèle et le serializer mais jamais saisi
+        // depuis l'interface : la date souhaitée par le client reste libre
+        // (contrairement au délai contractuel, RG19).
+        date_livraison_souhaitee: livraisonSouhaitee || null,
       });
       onSuccess?.(commande);
     } catch (err) {
@@ -98,7 +105,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         const premierMessage = Object.values(donnees)[0];
         setErreur(Array.isArray(premierMessage) ? premierMessage[0] : String(premierMessage));
       } else {
-        setErreur("Impossible de créer la commande.");
+        setErreur(t("commandes.form.erreurCreation"));
       }
     } finally {
       setEnCours(false);
@@ -110,11 +117,11 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       {erreur && <Alert severity="error" sx={{ mb: 2 }}>{erreur}</Alert>}
 
       <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-        Client
+        {t("commandes.form.client")}
       </Typography>
       <TextField
         select
-        label="Organisme client"
+        label={t("commandes.form.organismeClient")}
         fullWidth
         margin="dense"
         value={organismeId}
@@ -134,7 +141,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         startIcon={<AddCircleOutlinedIcon fontSize="small" />}
         sx={{ mb: 1, mt: 0.5 }}
       >
-        {afficherNouvelOrganisme ? "Annuler" : "Créer un nouvel organisme"}
+        {afficherNouvelOrganisme ? t("commandes.form.annuler") : t("commandes.form.creerNouvelOrganisme")}
       </Button>
 
       {afficherNouvelOrganisme && (
@@ -145,7 +152,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
           }}
         >
           <TextField
-            label="Nom de l'organisme"
+            label={t("commandes.form.nomOrganisme")}
             size="small"
             sx={{ flex: "1 1 200px" }}
             value={nouvelOrganisme.nom}
@@ -153,7 +160,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
           />
           <TextField
             select
-            label="Type"
+            label={t("commandes.form.type")}
             size="small"
             value={nouvelOrganisme.type}
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, type: e.target.value }))}
@@ -166,28 +173,28 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
             ))}
           </TextField>
           <TextField
-            label="Adresse"
+            label={t("commandes.form.adresse")}
             size="small"
             sx={{ flex: "1 1 200px" }}
             value={nouvelOrganisme.adresse}
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, adresse: e.target.value }))}
           />
           <TextField
-            label="NIF / STAT"
+            label={t("commandes.form.nifStat")}
             size="small"
             sx={{ flex: "1 1 140px" }}
             value={nouvelOrganisme.nif_stat}
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, nif_stat: e.target.value }))}
           />
           <TextField
-            label="Téléphone"
+            label={t("commandes.form.telephone")}
             size="small"
             sx={{ flex: "1 1 140px" }}
             value={nouvelOrganisme.telephone}
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, telephone: e.target.value }))}
           />
           <TextField
-            label="Email"
+            label={t("commandes.form.email")}
             size="small"
             type="email"
             sx={{ flex: "1 1 180px" }}
@@ -195,14 +202,14 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, email: e.target.value }))}
           />
           <TextField
-            label="Contact principal"
+            label={t("commandes.form.contactPrincipal")}
             size="small"
             sx={{ flex: "1 1 180px" }}
             value={nouvelOrganisme.contact_principal}
             onChange={(e) => setNouvelOrganisme((v) => ({ ...v, contact_principal: e.target.value }))}
           />
           <Button variant="outlined" onClick={gererCreationOrganisme} sx={{ whiteSpace: "nowrap" }}>
-            Ajouter
+            {t("commandes.form.ajouter")}
           </Button>
         </Box>
       )}
@@ -210,29 +217,29 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       <Divider sx={{ my: 2 }} />
 
       <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-        Détails de la commande
+        {t("commandes.form.detailsCommande")}
       </Typography>
 
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
         <TextField
           select
-          label="Nature de la commande"
+          label={t("commandes.form.natureCommande")}
           fullWidth
           margin="dense"
           value={nature}
           onChange={(e) => setNature(e.target.value)}
-          helperText="Détermine le circuit de devis appliqué (RG21)."
+          helperText={t("commandes.form.helperNature")}
         >
-          {Object.entries(LIBELLES_NATURE_COMMANDE).map(([code, libelle]) => (
+          {["SUR_CONFECTION", "STANDARDISEE"].map((code) => (
             <MenuItem key={code} value={code}>
-              {libelle}
+              {t(`naturesCommande.${code}`)}
             </MenuItem>
           ))}
         </TextField>
 
         <TextField
           select
-          label="Type de document"
+          label={t("commandes.form.typeDocument")}
           fullWidth
           margin="dense"
           value={typeDocument}
@@ -248,7 +255,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
 
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
         <TextField
-          label="Quantité"
+          label={t("commandes.form.quantite")}
           type="number"
           fullWidth
           margin="dense"
@@ -259,34 +266,48 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
 
         <TextField
           select
-          label="Atelier prévisionnel"
+          label={t("commandes.form.atelierPrevisionnel")}
           fullWidth
           margin="dense"
           value={atelier}
           onChange={(e) => setAtelier(e.target.value)}
         >
-          <MenuItem value="SPA">SPA — Service de Production A</MenuItem>
-          <MenuItem value="SPB">SPB — Service de Production B</MenuItem>
+          {["SPA", "SPB"].map((code) => (
+            <MenuItem key={code} value={code}>
+              {code} — {t(`commandes.form.ateliers.${code}`)}
+            </MenuItem>
+          ))}
         </TextField>
       </Stack>
 
       <TextField
-        label="Délai contractuel"
+        label={t("commandes.form.delaiContractuel")}
         type="date"
         fullWidth
         margin="dense"
         value={delaiContractuel}
         onChange={(e) => setDelaiContractuel(e.target.value)}
         slotProps={{ inputLabel: { shrink: true } }}
-        helperText="Obligatoire sauf pour un particulier (RG19)."
+        helperText={t("commandes.form.helperDelai")}
+      />
+
+      <TextField
+        label={t("commandes.form.livraisonSouhaitee")}
+        type="date"
+        fullWidth
+        margin="dense"
+        value={livraisonSouhaitee}
+        onChange={(e) => setLivraisonSouhaitee(e.target.value)}
+        slotProps={{ inputLabel: { shrink: true } }}
+        helperText={t("commandes.form.helperLivraison")}
       />
 
       <Stack direction="row" spacing={1.5} justifyContent="flex-end" sx={{ mt: 3 }}>
         <Button onClick={onCancel} disabled={enCours} color="inherit">
-          Annuler
+          {t("commandes.form.annuler")}
         </Button>
         <Button type="submit" variant="contained" disabled={enCours}>
-          {enCours ? "Création..." : "Créer la commande"}
+          {enCours ? t("commandes.form.creationEnCours") : t("commandes.form.creerCommande")}
         </Button>
       </Stack>
     </Box>

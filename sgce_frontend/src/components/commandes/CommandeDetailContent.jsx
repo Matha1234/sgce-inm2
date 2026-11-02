@@ -1,17 +1,21 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, Box, Button, Checkbox, Chip, CircularProgress, Divider,
-  FormControlLabel, IconButton, MenuItem, Stack, TextField, Typography,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem,
+  Stack, TextField, Typography,
 } from "@mui/material";
 import FactCheckIcon from "@mui/icons-material/FactCheck";
 import FolderOpenIcon from "@mui/icons-material/FolderOpen";
 import AddCircleOutlinedIcon from "@mui/icons-material/AddCircleOutlined";
+import CancelOutlinedIcon from "@mui/icons-material/CancelOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlined";
+import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
 
 import {
-  creerDevis, creerDossier, creerOptionDevis, modifierDevis,
+  annulerCommande, creerDevis, creerDossier, creerOptionDevis,
+  listerOrganismes, modifierCommande, modifierDevis,
   recupererCommande, supprimerOptionDevis,
 } from "../../api/commandesApi";
 import {
@@ -22,11 +26,15 @@ import BoutonExport from "../common/BoutonExport";
 import { useNotifier } from "../common/Notifier";
 import {
   exporterPDF, exporterWord, metaEdition,
-  colonne, colonnePerso, DATE_FR,
+  colonne, colonnePerso,
 } from "../../utils/exportateur";
 import {
   COULEURS_STATUT_COMMANDE, LIBELLES_NATURE_COMMANDE, LIBELLES_STATUT_COMMANDE,
 } from "../../constants/roles";
+import { useLangue } from "../../i18n/LangueProvider";
+import {
+  formaterDate, formaterDateHeure, formaterDateLongue, formaterNombre,
+} from "../../i18n/formatters";
 
 function LigneInfo({ libelle, valeur }) {
   return (
@@ -41,6 +49,14 @@ function LigneInfo({ libelle, valeur }) {
   );
 }
 
+// Codes `choices` du modèle Commande : la liste des types de document est
+// reprise du formulaire de création pour que la correction affiche les mêmes
+// libellés traduits.
+const CODES_TYPE_DOCUMENT = [
+  "JOURNAL_OFFICIEL", "BULLETIN_ANNONCES", "FORMULAIRE_ADMINISTRATIF",
+  "CACHET_ADMINISTRATIF", "DOCUMENT_FIDUCIAIRE", "AUTRE",
+];
+
 /**
  * Contenu "Informations générales + Devis" d'une commande, pensé pour être
  * affiché dans une modale (CommandesListPage) mais réutilisable ailleurs.
@@ -49,9 +65,11 @@ function LigneInfo({ libelle, valeur }) {
  * - commandeId : identifiant de la commande à afficher
  * - onClose() : appelé quand l'utilisateur souhaite fermer la modale
  * - onDossierCreated?() : appelé après création réussie d'un dossier de fabrication
+ * - onCommandeAnnulee?() : appelé après annulation (la liste doit se rafraîchir)
  */
-export default function CommandeDetailContent({ commandeId, onClose, onDossierCreated }) {
+export default function CommandeDetailContent({ commandeId, onClose, onDossierCreated, onCommandeAnnulee }) {
   const navigate = useNavigate();
+  const { t, tRef, locale } = useLangue();
   const { afficherSucces } = useNotifier();
   const { utilisateur } = useSelector((state) => state.auth);
   const peutGererDevis = utilisateur?.role === "ADMIN" || utilisateur?.role === "AGENT_SDO";
@@ -63,6 +81,17 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
 
   const [confirmationValidationDevis, setConfirmationValidationDevis] = useState(false);
   const [confirmationCreationDossier, setConfirmationCreationDossier] = useState(false);
+  const [confirmationAnnulation, setConfirmationAnnulation] = useState(false);
+
+  // P3 : `modifierCommande` n'était appelé nulle part. Un Agent SDO qui
+  // constatait une erreur de saisie (mauvais organisme, quantité, délai)
+  // ne pouvait pas la corriger : il fallait annuler puis recréer. Le
+  // serializer autorise ces corrections tant qu'aucun devis n'est rattaché à
+  // la commande (RG21 et verrou des données structurantes).
+  const [dialogueEdition, setDialogueEdition] = useState(false);
+  const [formulaireEdition, setFormulaireEdition] = useState(null);
+  const [organismes, setOrganismes] = useState([]);
+  const [enCoursEdition, setEnCoursEdition] = useState(false);
 
   const [prixRevient, setPrixRevient] = useState("");
   const [prixVente, setPrixVente] = useState("");
@@ -91,7 +120,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     setChargement(true);
     recupererCommande(commandeId)
       .then(setCommande)
-      .catch(() => setErreur("Impossible de charger cette commande."))
+      .catch(() => setErreur(t("commandeDetail.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -126,7 +155,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       setEstimationCatalogue({
         enCours: false,
         donnees: null,
-        erreur: "Impossible de calculer le prix de revient depuis le catalogue (vérifiez la nomenclature du produit).",
+        erreur: t("commandeDetail.erreurCalculPrix"),
       });
     }
   };
@@ -135,7 +164,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     evenement.preventDefault();
     setErreur("");
     if (!produitCatalogueId && !prixRevient) {
-      setErreur("Sélectionnez un produit du catalogue ou saisissez un prix de revient (RG27).");
+      setErreur(t("commandeDetail.erreurChoixObligatoire"));
       return;
     }
     setEnCours(true);
@@ -157,11 +186,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         duree_contrat_annees: pluriannuel ? dureeContratAnnees : null,
         remarques_lignes: remarques.length > 0 ? remarques : undefined,
       });
-      afficherSucces("Devis créé avec succès.");
+      afficherSucces(t("commandeDetail.devisCree"));
       charger();
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible de créer le devis.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurCreationDevis"));
     } finally {
       setEnCours(false);
     }
@@ -177,13 +206,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       // généré automatiquement par le serveur à la validation (atelier
       // affecté par équilibrage de charge, étapes et réservations de
       // matières créées) — plus besoin d'une action manuelle séparée.
-      afficherSucces(
-        "Devis validé avec succès. Le dossier de fabrication a été généré automatiquement."
-      );
+      afficherSucces(t("commandeDetail.devisValideAuto"));
       charger();
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible de valider le devis.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurValidationDevis"));
     } finally {
       setEnCours(false);
     }
@@ -195,14 +222,106 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     setEnCours(true);
     try {
       const dossier = await creerDossier({ commande: commande.id });
-      afficherSucces(`Dossier de fabrication ${dossier.numero_dossier} créé avec succès.`);
+      afficherSucces(t("commandeDetail.dossierCree", { numero: dossier.numero_dossier }));
       onDossierCreated?.();
       navigate(`/dossiers/${dossier.id}`);
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible de créer le dossier de fabrication.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurCreationDossier"));
     } finally {
       setEnCours(false);
+    }
+  };
+
+  // P2 : `ANNULEE` était traduit et coloré dans l'interface mais restait
+  // inatteignable (statut en lecture seule). L'annulation passe désormais par
+  // un point d'entrée dédié qui libère aussi les quantités réservées.
+  const peutAnnuler = peutGererDevis
+    && commande
+    && commande.statut !== "ANNULEE"
+    && commande.statut !== "LIVREE";
+
+  const gererAnnulation = async () => {
+    setConfirmationAnnulation(false);
+    setErreur("");
+    setEnCours(true);
+    try {
+      await annulerCommande(commande.id);
+      afficherSucces(t("commandeDetail.commandeAnnulee", { numero: commande.numero }));
+      onCommandeAnnulee?.();
+      charger();
+    } catch (err) {
+      const donnees = err.response?.data;
+      const refus = donnees?.statut;
+      setErreur(
+        refus
+          ? (Array.isArray(refus) ? refus[0] : refus)
+          : t("commandeDetail.erreurAnnulation")
+      );
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  // Donnees structurantes corrigables uniquement avant le rattachement d'un
+  // devis : au-dela, le serializer refuserait la modification (RG21). Une
+  // commande annulee ou livree n'a plus lieu d'etre rectifiee.
+  const peutModifierCommande = peutGererDevis
+    && Boolean(commande)
+    && !commande.devis
+    && commande.statut !== "ANNULEE"
+    && commande.statut !== "LIVREE";
+
+  const ouvrirDialogueEdition = () => {
+    setErreur("");
+    setFormulaireEdition({
+      organisme: commande.organisme == null ? "" : String(commande.organisme),
+      nature: commande.nature || "STANDARDISEE",
+      type_document: commande.type_document || "AUTRE",
+      quantite: commande.quantite == null ? "" : String(commande.quantite),
+      atelier: commande.atelier || "SPA",
+      delai_contractuel: commande.delai_contractuel || "",
+      date_livraison_souhaitee: commande.date_livraison_souhaitee || "",
+    });
+    setDialogueEdition(true);
+    // Annuaire charge a l'ouverture seulement : la consultation d'une commande
+    // n'a pas besoin de la liste complete des clients.
+    if (organismes.length === 0) {
+      listerOrganismes()
+        .then((d) => setOrganismes(Array.isArray(d) ? d : d.results || []))
+        .catch(() => setOrganismes([]));
+    }
+  };
+
+  const gererEnregistrementCommande = async (evenement) => {
+    evenement.preventDefault();
+    setErreur("");
+    setEnCoursEdition(true);
+    try {
+      await modifierCommande(commande.id, {
+        organisme: Number(formulaireEdition.organisme),
+        nature: formulaireEdition.nature,
+        type_document: formulaireEdition.type_document,
+        quantite: Number(formulaireEdition.quantite),
+        atelier: formulaireEdition.atelier,
+        delai_contractuel: formulaireEdition.delai_contractuel || null,
+        date_livraison_souhaitee: formulaireEdition.date_livraison_souhaitee || null,
+      });
+      afficherSucces(t("commandeDetail.commandeModifiee"));
+      setDialogueEdition(false);
+      charger();
+    } catch (err) {
+      const donnees = err.response?.data;
+      const premier = donnees ? Object.values(donnees)[0] : null;
+      setErreur(
+        Array.isArray(premier)
+          ? premier[0]
+          : typeof premier === "string"
+            ? premier
+            : t("commandeDetail.erreurModification")
+      );
+    } finally {
+      setEnCoursEdition(false);
     }
   };
 
@@ -221,13 +340,13 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         surcout_matiere: nouvelleOption.surcout_matiere || null,
         surcout_operation: nouvelleOption.surcout_operation || null,
       });
-      afficherSucces("Option ajoutée au devis.");
+      afficherSucces(t("commandeDetail.optionAjoutee"));
       setNouvelleOption({ libelle: "", description: "", surcout_matiere: "", surcout_operation: "" });
       setAfficherFormOption(false);
       charger();
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible d'ajouter cette option.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurAjoutOption"));
     } finally {
       setOptionEnCours(false);
     }
@@ -237,11 +356,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     setErreur("");
     try {
       await supprimerOptionDevis(optionId);
-      afficherSucces("Option retirée du devis.");
+      afficherSucces(t("commandeDetail.optionRetiree"));
       charger();
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible de retirer cette option.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurRetraitOption"));
     }
   };
 
@@ -254,23 +373,38 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   }
 
   if (!commande) {
-    return <Alert severity="error">{erreur || "Commande introuvable."}</Alert>;
+    return <Alert severity="error">{erreur || t("commandeDetail.commandeIntrouvable")}</Alert>;
   }
 
   const devis = commande.devis;
+  // L'annuaire n'est charge qu'a l'ouverture du dialogue ; on garantit neanmoins
+  // que le client courant reste selectionnable et nomme dans la liste.
+  const listeOrganismes = organismes.some((o) => o.id === commande.organisme)
+    ? organismes
+    : [{ id: commande.organisme, nom: commande.organisme_nom }, ...organismes];
+  const organismeSelectionne = listeOrganismes.find(
+    (o) => String(o.id) === String(formulaireEdition?.organisme)
+  );
+  // RG19 anticipe cote client : un organisme non particulier exige un delai.
+  const delaiManquant = Boolean(
+    formulaireEdition
+    && !formulaireEdition.delai_contractuel
+    && organismeSelectionne
+    && organismeSelectionne.type !== "PARTICULIER"
+  );
   const estimation = devis?.estimation_ia;
   const produitCatalogueNom = devis?.produit_catalogue
-    ? produitsCatalogue.find((p) => p.id === devis.produit_catalogue)?.nom || `Produit #${devis.produit_catalogue}`
+    ? produitsCatalogue.find((p) => p.id === devis.produit_catalogue)?.nom || t("commandeDetail.produitNumero", { id: devis.produit_catalogue })
     : null;
 
   return (
     <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mb: 2.5, flexWrap: "wrap" }}>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>
-          Commande {commande.numero}
+          {t("commandeDetail.titreCommande", { numero: commande.numero })}
         </Typography>
         <Chip
-          label={LIBELLES_STATUT_COMMANDE[commande.statut] || commande.statut}
+          label={tRef("statutsCommande", commande.statut, LIBELLES_STATUT_COMMANDE)}
           color={COULEURS_STATUT_COMMANDE[commande.statut] || "default"}
           size="small"
         />
@@ -281,21 +415,25 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 3 }}>
         <Box sx={{ flex: "1 1 320px", minWidth: 280 }}>
           <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-            Informations générales
+            {t("devisDetail.informationsGenerales")}
           </Typography>
           <Box sx={{ mt: 0.5 }}>
-            <LigneInfo libelle="Organisme" valeur={commande.organisme_nom} />
+            <LigneInfo libelle={t("devisDetail.organisme")} valeur={commande.organisme_nom} />
             <LigneInfo
-              libelle="Nature"
-              valeur={LIBELLES_NATURE_COMMANDE[commande.nature] || commande.nature}
+              libelle={t("commandes.colonnes.nature")}
+              valeur={tRef("naturesCommande", commande.nature, LIBELLES_NATURE_COMMANDE)}
             />
-            <LigneInfo libelle="Type de document" valeur={commande.type_document} />
-            <LigneInfo libelle="Quantité" valeur={commande.quantite} />
-            <LigneInfo libelle="Atelier prévisionnel" valeur={commande.atelier} />
-            <LigneInfo libelle="Délai contractuel" valeur={commande.delai_contractuel} />
+            <LigneInfo libelle={t("commandeDetail.typeDocument")} valeur={commande.type_document} />
+            <LigneInfo libelle={t("commandes.colonnes.quantite")} valeur={formaterNombre(commande.quantite, locale)} />
+            <LigneInfo libelle={t("commandeDetail.atelierPrevisionnel")} valeur={commande.atelier} />
+            <LigneInfo libelle={t("commandes.colonnes.delai")} valeur={commande.delai_contractuel} />
             <LigneInfo
-              libelle="Date de commande"
-              valeur={new Date(commande.date_commande).toLocaleDateString("fr-FR")}
+              libelle={t("commandeDetail.dateLivraisonSouhaitee")}
+              valeur={commande.date_livraison_souhaitee ? formaterDate(commande.date_livraison_souhaitee, locale) : "—"}
+            />
+            <LigneInfo
+              libelle={t("commandeDetail.dateCommande")}
+              valeur={formaterDate(commande.date_commande, locale)}
             />
           </Box>
 
@@ -307,38 +445,80 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   fullWidth
                   onClick={() => { onClose?.(); navigate(`/dossiers`); }}
                 >
-                  Voir le dossier de fabrication
+                  {t("commandeDetail.voirDossier")}
                 </Button>
               ) : commande.statut === "VALIDEE" ? (
                 <Box>
                   <Button variant="contained" fullWidth onClick={() => setConfirmationCreationDossier(true)} disabled={enCours}>
-                    Créer le dossier de fabrication
+                    {t("commandeDetail.creerDossier")}
                   </Button>
                   <Typography
                     variant="caption"
                     color="text.secondary"
                     sx={{ display: "block", textAlign: "center", mt: 0.75 }}
                   >
-                    Normalement généré automatiquement à la validation du devis
-                    (RG4, RG5) — à utiliser uniquement si cette génération
-                    automatique a échoué (ex. aucun atelier configuré).
+                    {t("commandeDetail.noteCreationDossier")}
                   </Typography>
                 </Box>
               ) : (
                 <Box>
                   <Button variant="contained" fullWidth disabled>
-                    Créer le dossier de fabrication
+                    {t("commandeDetail.creerDossier")}
                   </Button>
                   <Typography
                     variant="caption"
                     color="text.secondary"
                     sx={{ display: "block", textAlign: "center", mt: 0.75 }}
                   >
-                    Le dossier de fabrication ne peut être créé que pour une commande
-                    validée (RG5).
+                    {t("commandeDetail.dossierValideRequis")}
                   </Typography>
                 </Box>
               )}
+            </Box>
+          )}
+
+          {peutModifierCommande && (
+            <Box sx={{ mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                fullWidth
+                startIcon={<EditOutlinedIcon />}
+                onClick={ouvrirDialogueEdition}
+                disabled={enCoursEdition}
+                sx={{ textTransform: "none" }}
+              >
+                {t("commandeDetail.modifierCommande")}
+              </Button>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: "block", textAlign: "center", mt: 0.75 }}
+              >
+                {t("commandeDetail.helperEdition")}
+              </Typography>
+            </Box>
+          )}
+
+          {peutAnnuler && (
+            <Box sx={{ mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="error"
+                fullWidth
+                startIcon={<CancelOutlinedIcon />}
+                onClick={() => setConfirmationAnnulation(true)}
+                disabled={enCours}
+                sx={{ textTransform: "none" }}
+              >
+                {t("commandeDetail.annulerCommande")}
+              </Button>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: "block", textAlign: "center", mt: 0.75 }}
+              >
+                {t("commandeDetail.helperAnnulation")}
+              </Typography>
             </Box>
           )}
         </Box>
@@ -347,12 +527,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
 
         <Box sx={{ flex: "2 1 380px", minWidth: 300 }}>
           <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-            Devis
+            {t("commandeDetail.sectionDevis")}
           </Typography>
 
           <Box sx={{ mt: 0.5 }}>
             {!devis && !peutGererDevis && (
-              <Typography color="text.secondary">Aucun devis n&apos;a encore été établi.</Typography>
+              <Typography color="text.secondary">{t("commandeDetail.aucunDevis")}</Typography>
             )}
 
             {!devis && peutGererDevis && (
@@ -361,14 +541,14 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   <>
                     <TextField
                       select
-                      label="Produit du catalogue (STI — RG27)"
+                      label={t("commandeDetail.labelProduitCatalogue")}
                       value={produitCatalogueId}
                       onChange={(e) => gererChoixProduitCatalogue(e.target.value)}
                       fullWidth
                       margin="dense"
-                      helperText="Instancie la structure de coût configurée (composants, nomenclature, gamme)."
+                      helperText={t("commandeDetail.helperProduitCatalogue")}
                     >
-                      <MenuItem value="">— Hors catalogue (saisie manuelle) —</MenuItem>
+                      <MenuItem value="">{t("commandeDetail.horsCatalogueOption")}</MenuItem>
                       {produitsCatalogue.map((p) => (
                         <MenuItem key={p.id} value={p.id}>
                           {p.nom} — {p.famille_nom}
@@ -379,26 +559,27 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       <Box sx={{ display: "flex", alignItems: "center", gap: 1, my: 1 }}>
                         <CircularProgress size={16} />
                         <Typography variant="body2" color="text.secondary">
-                          Calcul du prix de revient depuis la nomenclature…
+                          {t("commandeDetail.calculEnCours")}
                         </Typography>
                       </Box>
                     )}
                     {estimationCatalogue?.donnees && (
                       <>
                         <Alert severity="success" sx={{ my: 1 }}>
-                          Prix de revient calculé composant par composant pour{" "}
-                          <strong>{estimationCatalogue.donnees.quantite}</strong> exemplaire
-                          {estimationCatalogue.donnees.quantite > 1 ? "s" : ""} :{" "}
-                          <strong>{Number(estimationCatalogue.donnees.prix_revient_catalogue).toLocaleString("fr-FR")} Ar</strong>
+                          {t("commandeDetail.prixCalcule", {
+                            n: estimationCatalogue.donnees.quantite,
+                            s: estimationCatalogue.donnees.quantite > 1 ? "s" : "",
+                            montant: formaterNombre(estimationCatalogue.donnees.prix_revient_catalogue, locale),
+                          })}
                         </Alert>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
-                          Remarques par composant (RG30, optionnel) — prévalent sur le catalogue en cas de divergence.
+                          {t("commandeDetail.remarquesParComposant")}
                         </Typography>
                         {(estimationCatalogue.donnees.detail_composants || []).map((c) => (
                           <TextField
                             key={c.composant_id}
                             size="small"
-                            label={`Composant ${c.ordre} — ${c.designation}`}
+                            label={t("commandeDetail.composantLabel", { ordre: c.ordre, designation: c.designation })}
                             value={remarquesLignes[c.composant_id] || ""}
                             onChange={(e) => setRemarquesLignes((s) => ({ ...s, [c.composant_id]: e.target.value }))}
                             fullWidth
@@ -416,7 +597,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
 
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
                   <TextField
-                    label="Prix de revient (Ar)"
+                    label={t("commandeDetail.labelPrixRevient")}
                     type="number"
                     value={prixRevient}
                     onChange={(e) => setPrixRevient(e.target.value)}
@@ -426,12 +607,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     margin="dense"
                     helperText={
                       produitCatalogueId
-                        ? "Calculé automatiquement depuis le catalogue (RG27) — non modifiable."
+                        ? t("commandeDetail.helperPrixRevientAuto")
                         : undefined
                     }
                   />
                   <TextField
-                    label="Prix de vente (Ar)"
+                    label={t("commandeDetail.labelPrixVente")}
                     type="number"
                     value={prixVente}
                     onChange={(e) => setPrixVente(e.target.value)}
@@ -441,7 +622,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   />
                 </Stack>
                 <TextField
-                  label="Durée de production estimée (jours)"
+                  label={t("commandeDetail.labelDureeProduction")}
                   type="number"
                   value={dureeProduction}
                   onChange={(e) => setDureeProduction(e.target.value)}
@@ -458,14 +639,14 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       onChange={(e) => setPluriannuel(e.target.checked)}
                     />
                   }
-                  label="Marché public à prix fixe pluriannuel"
+                  label={t("commandeDetail.labelPluriannuel")}
                 />
 
                 {pluriannuel && (
                   <>
                     <TextField
                       select
-                      label="Durée du contrat (années)"
+                      label={t("commandeDetail.labelDureeContrat")}
                       value={dureeContratAnnees}
                       onChange={(e) => setDureeContratAnnees(Number(e.target.value))}
                       fullWidth
@@ -473,19 +654,18 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     >
                       {[1, 2, 3, 4, 5].map((n) => (
                         <MenuItem key={n} value={n}>
-                          {n} an{n > 1 ? "s" : ""}
+                          {t("commandeDetail.annees", { n, s: n > 1 ? "s" : "" })}
                         </MenuItem>
                       ))}
                     </TextField>
                     <Alert severity="info" sx={{ mt: 1 }}>
-                      Le taux d&apos;inflation projeté et le prix de vente équilibré seront
-                      calculés automatiquement à partir de l&apos;historique de l&apos;INM (RG22).
+                      {t("commandeDetail.alertePluriannuel")}
                     </Alert>
                   </>
                 )}
 
                 <Button type="submit" variant="contained" sx={{ mt: 2 }} disabled={enCours}>
-                  {enCours ? "Création..." : "Créer le devis"}
+                  {enCours ? t("commandeDetail.creationEnCours") : t("commandeDetail.creerDevis")}
                 </Button>
               </Box>
             )}
@@ -493,23 +673,23 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
             {devis && (
               <>
                 <LigneInfo
-                  libelle="Produit du catalogue"
-                  valeur={produitCatalogueNom || "Hors catalogue (saisie manuelle)"}
+                  libelle={t("devisDetail.produitCatalogue")}
+                  valeur={produitCatalogueNom || t("commandeDetail.horsCatalogue")}
                 />
-                <LigneInfo libelle="Prix de revient" valeur={`${devis.prix_revient} Ar`} />
-                <LigneInfo libelle="Prix de vente" valeur={`${devis.prix_vente} Ar`} />
-                <LigneInfo libelle="Durée de production" valeur={`${devis.duree_production} j`} />
+                <LigneInfo libelle={t("devisDetail.prixRevient")} valeur={`${formaterNombre(devis.prix_revient, locale)} Ar`} />
+                <LigneInfo libelle={t("devisDetail.prixVente")} valeur={`${formaterNombre(devis.prix_vente, locale)} Ar`} />
+                <LigneInfo libelle={t("devisDetail.dureeProduction")} valeur={`${devis.duree_production} ${t("devisDetail.jours")}`} />
                 <LigneInfo
-                  libelle="Date du devis"
-                  valeur={devis.date_devis ? new Date(devis.date_devis).toLocaleDateString("fr-FR") : "—"}
+                  libelle={t("devisDetail.dateDevis")}
+                  valeur={formaterDate(devis.date_devis, locale)}
                 />
                 <LigneInfo
-                  libelle="Statut"
-                  valeur={devis.valide ? "Validé" : "En attente de validation"}
+                  libelle={t("devisDetail.statut")}
+                  valeur={devis.valide ? t("devisDetail.chipValide") : t("commandeDetail.enAttenteValidation")}
                 />
                 {devis.options_ajustees && Object.keys(devis.options_ajustees).length > 0 && (
                   <LigneInfo
-                    libelle="Options ajustées (legacy)"
+                    libelle={t("commandeDetail.optionsAjustees")}
                     valeur={JSON.stringify(devis.options_ajustees)}
                   />
                 )}
@@ -518,11 +698,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   <>
                     <Divider sx={{ my: 1.5 }} />
                     <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                      Marché pluriannuel
+                      {t("commandeDetail.marchePluriannuel")}
                     </Typography>
-                    <LigneInfo libelle="Durée du contrat" valeur={`${devis.duree_contrat_annees} ans`} />
+                    <LigneInfo libelle={t("commandeDetail.dureeContrat")} valeur={t("commandeDetail.ans", { n: devis.duree_contrat_annees })} />
                     <LigneInfo
-                      libelle="Taux d'inflation projeté"
+                      libelle={t("commandeDetail.tauxInflation")}
                       valeur={devis.taux_inflation_projete ? `${devis.taux_inflation_projete} %` : "—"}
                     />
                   </>
@@ -532,7 +712,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   <>
                     <Divider sx={{ my: 1.5 }} />
                     <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                      Lignes de devis — prévisionnel par composant (RG27, RG28)
+                      {t("commandeDetail.lignesTitre")}
                     </Typography>
                     {devis.lignes_devis.map((l) => (
                       <Box
@@ -540,26 +720,28 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         sx={{ mb: 1, p: 1, borderRadius: 1, border: "1px solid", borderColor: "divider" }}
                       >
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          Composant {l.composant_ordre} — {l.composant_designation}
+                          {t("commandeDetail.composantLabel", { ordre: l.composant_ordre, designation: l.composant_designation })}
                         </Typography>
                         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, mt: 0.5 }}>
                           <Typography variant="caption" color="text.secondary">
-                            Matières : {Number(l.cout_matiere_estime).toLocaleString("fr-FR")} Ar
+                            {t("commandeDetail.matieres")} : {formaterNombre(l.cout_matiere_estime, locale)} Ar
                           </Typography>
                           <Typography variant="caption" color="text.secondary">
-                            Opérations : {Number(l.cout_operation_estime).toLocaleString("fr-FR")} Ar
+                            {t("commandeDetail.operations")} : {formaterNombre(l.cout_operation_estime, locale)} Ar
                           </Typography>
                           <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                            Total : {Number(l.cout_total_estime).toLocaleString("fr-FR")} Ar
+                            {t("commandeDetail.total")} : {formaterNombre(l.cout_total_estime, locale)} Ar
                           </Typography>
                         </Box>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                          Dont fixe amorti : {Number(l.part_fixe_amortie).toLocaleString("fr-FR")} Ar —
-                          variable : {Number(l.part_variable).toLocaleString("fr-FR")} Ar (RG29)
+                          {t("commandeDetail.dontFixeVariable", {
+                            fixe: formaterNombre(l.part_fixe_amortie, locale),
+                            variable: formaterNombre(l.part_variable, locale),
+                          })}
                         </Typography>
                         {l.remarque && (
                           <Typography variant="caption" sx={{ display: "block", mt: 0.5, fontStyle: "italic" }}>
-                            Remarque (RG30) : {l.remarque}
+                            {t("commandeDetail.remarqueLigne", { remarque: l.remarque })}
                           </Typography>
                         )}
 
@@ -571,16 +753,24 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                               ?.filter((m) => m.ligne_devis === l.id)
                               .map((m) => (
                                 <Typography key={`m-${m.id}`} variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                                  Matière — {m.article_designation} : {m.quantite_estimee} {m.unite || ""}
-                                  {" "}({Number(m.cout_estime).toLocaleString("fr-FR")} Ar)
+                                  {t("commandeDetail.detailMatiere", {
+                                    designation: m.article_designation,
+                                    quantite: m.quantite_estimee,
+                                    unite: m.unite || "",
+                                    cout: formaterNombre(m.cout_estime, locale),
+                                  })}
                                 </Typography>
                               ))}
                             {devis.lignes_operation_detail
                               ?.filter((o) => o.ligne_devis === l.id)
                               .map((o) => (
                                 <Typography key={`o-${o.id}`} variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                                  Opération {o.ordre_execution} — {o.poste_nom} : {o.temps_estime} min
-                                  {" "}({Number(o.cout_estime).toLocaleString("fr-FR")} Ar)
+                                  {t("commandeDetail.detailOperation", {
+                                    ordre: o.ordre_execution,
+                                    poste: o.poste_nom,
+                                    temps: o.temps_estime,
+                                    cout: formaterNombre(o.cout_estime, locale),
+                                  })}
                                 </Typography>
                               ))}
                           </Box>
@@ -591,62 +781,70 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       surPdf={async () => {
                         const c = commande;
                         const cols = [
-                          colonnePerso("Composant", (l) => `${l.composant_ordre} — ${l.composant_designation}`),
-                          colonnePerso("Matières (Ar)", (l) => Number(l.cout_matiere_estime).toLocaleString("fr-FR"), "right"),
-                          colonnePerso("Opérations (Ar)", (l) => Number(l.cout_operation_estime).toLocaleString("fr-FR"), "right"),
-                          colonnePerso("Total (Ar)", (l) => Number(l.cout_total_estime).toLocaleString("fr-FR"), "right"),
-                          colonnePerso("Fixe amorti", (l) => Number(l.part_fixe_amortie).toLocaleString("fr-FR"), "right"),
-                          colonnePerso("Variable", (l) => Number(l.part_variable).toLocaleString("fr-FR"), "right"),
-                          colonne("remarque", "remarque", "left"),
+                          colonnePerso(t("commandeDetail.colComposant"), (l) => `${l.composant_ordre} — ${l.composant_designation}`),
+                          colonnePerso(t("commandeDetail.colMatiereAr"), (l) => formaterNombre(l.cout_matiere_estime, locale), "right"),
+                          colonnePerso(t("commandeDetail.colOperationsAr"), (l) => formaterNombre(l.cout_operation_estime, locale), "right"),
+                          colonnePerso(t("commandeDetail.colTotalAr"), (l) => formaterNombre(l.cout_total_estime, locale), "right"),
+                          colonnePerso(t("commandeDetail.colFixeAmorti"), (l) => formaterNombre(l.part_fixe_amortie, locale), "right"),
+                          colonnePerso(t("commandeDetail.colVariable"), (l) => formaterNombre(l.part_variable, locale), "right"),
+                          colonne(t("commandeDetail.colRemarque"), "remarque", "left"),
                         ];
                         const meta = [
-                          { libelle: "Commande", valeur: c.numero },
-                          { libelle: "Organisme", valeur: c.organisme_nom },
-                          { libelle: "Date", valeur: DATE_FR(c.date_commande) },
-                          { libelle: "Quantité", valeur: String(c.quantite) },
-                          { libelle: "Atelier", valeur: c.atelier },
-                          { libelle: "Délai", valeur: c.delai_contractuel || "—" },
-                          ...metaEdition(devis.lignes_devis.length, "Devis"),
+                          { libelle: t("commandeDetail.metaCommande"), valeur: c.numero },
+                          { libelle: t("devisDetail.organisme"), valeur: c.organisme_nom },
+                          { libelle: t("commandeDetail.metaDate"), valeur: formaterDateLongue(c.date_commande, locale) },
+                          { libelle: t("commandes.colonnes.quantite"), valeur: formaterNombre(c.quantite, locale) },
+                          { libelle: t("commandeDetail.metaAtelier"), valeur: c.atelier },
+                          { libelle: t("commandeDetail.metaDelai"), valeur: c.delai_contractuel || "—" },
+                          ...metaEdition(devis.lignes_devis.length, t("commandeDetail.prefixeDocument"), t, locale),
                         ];
                         await exporterPDF({
                           fichier: `Devis_${c.numero}_${Date.now()}.pdf`,
-                          titre: `Devis n°${c.numero}`,
-                          sousTitre: produitCatalogueNom || "Hors catalogue",
+                          titre: t("commandeDetail.titreExport", { numero: c.numero }),
+                          sousTitre: produitCatalogueNom || t("commandeDetail.horsCatalogueCourt"),
                           meta,
                           colonnes: cols,
                           lignes: devis.lignes_devis,
-                          note: `Prix de revient : ${Number(devis.prix_revient).toLocaleString("fr-FR")} Ar  |  Prix de vente : ${Number(devis.prix_vente).toLocaleString("fr-FR")} Ar  |  Durée : ${devis.duree_production} j`,
+                          note: t("commandeDetail.notePrix", {
+                            revient: formaterNombre(devis.prix_revient, locale),
+                            vente: formaterNombre(devis.prix_vente, locale),
+                            duree: devis.duree_production,
+                          }),
                           signatures: [
-                            { titre: "L'Agent SDO", nom: "" },
-                            { titre: "Validation", nom: devis.valide ? "Validé" : "En attente" },
+                            { titre: t("export.signatureAgentSdo"), nom: "" },
+                            { titre: t("export.signatureValidation"), nom: devis.valide ? t("export.etatValide") : t("export.etatEnAttente") },
                           ],
                         });
                       }}
                       surWord={async () => {
                         const c = commande;
                         const cols = [
-                          colonnePerso("Composant", (l) => `C${l.composant_ordre} — ${l.composant_designation}`),
-                          colonnePerso("Total (Ar)", (l) => Number(l.cout_total_estime).toLocaleString("fr-FR"), "right"),
-                          colonnePerso("Fixe/Variable", (l) => `${Number(l.part_fixe_amortie).toLocaleString("fr-FR")} / ${Number(l.part_variable).toLocaleString("fr-FR")}`, "center"),
-                          colonne("remarque", "remarque", "left"),
+                          colonnePerso(t("commandeDetail.colComposant"), (l) => `C${l.composant_ordre} — ${l.composant_designation}`),
+                          colonnePerso(t("commandeDetail.colTotalAr"), (l) => formaterNombre(l.cout_total_estime, locale), "right"),
+                          colonnePerso(t("commandeDetail.colFixeVariable"), (l) => `${formaterNombre(l.part_fixe_amortie, locale)} / ${formaterNombre(l.part_variable, locale)}`, "center"),
+                          colonne(t("commandeDetail.colRemarque"), "remarque", "left"),
                         ];
                         await exporterWord({
                           fichier: `Devis_${c.numero}_${Date.now()}.docx`,
-                          titre: `Devis n°${c.numero}`,
-                          sousTitre: produitCatalogueNom || "Hors catalogue",
+                          titre: t("commandeDetail.titreExport", { numero: c.numero }),
+                          sousTitre: produitCatalogueNom || t("commandeDetail.horsCatalogueCourt"),
                           meta: [
-                            { libelle: "Commande", valeur: c.numero },
-                            { libelle: "Organisme", valeur: c.organisme_nom },
-                            { libelle: "Quantité", valeur: String(c.quantite) },
-                            { libelle: "Prix revient", valeur: `${Number(devis.prix_revient).toLocaleString("fr-FR")} Ar` },
-                            { libelle: "Prix vente", valeur: `${Number(devis.prix_vente).toLocaleString("fr-FR")} Ar` },
+                            { libelle: t("commandeDetail.metaCommande"), valeur: c.numero },
+                            { libelle: t("devisDetail.organisme"), valeur: c.organisme_nom },
+                            { libelle: t("commandes.colonnes.quantite"), valeur: formaterNombre(c.quantite, locale) },
+                            { libelle: t("commandeDetail.metaPrixRevient"), valeur: `${formaterNombre(devis.prix_revient, locale)} Ar` },
+                            { libelle: t("commandeDetail.metaPrixVente"), valeur: `${formaterNombre(devis.prix_vente, locale)} Ar` },
+                            ...metaEdition(devis.lignes_devis.length, t("commandeDetail.prefixeDocument"), t, locale),
                           ],
                           colonnes: cols,
                           lignes: devis.lignes_devis,
-                          note: `Durée de production : ${devis.duree_production} jours — ${devis.valide ? "Validé" : "En attente de validation"}`,
+                          note: t("commandeDetail.noteDuree", {
+                            duree: devis.duree_production,
+                            statut: devis.valide ? t("export.etatValide") : t("commandeDetail.enAttenteValidation"),
+                          }),
                         });
                       }}
-                      libelle="Exporter le devis"
+                      libelle={t("commandeDetail.exporterDevis")}
                       taille="small"
                     />
                   </>
@@ -656,19 +854,19 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   <>
                     <Divider sx={{ my: 1.5 }} />
                     <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                      Estimation intelligente des coûts (IA)
+                      {t("commandeDetail.estimationIA")}
                     </Typography>
-                    <LigneInfo libelle="Prix prédit" valeur={`${estimation.prix_predit} Ar`} />
-                    <LigneInfo libelle="Durée prédite" valeur={`${estimation.duree_predite} j`} />
-                    <LigneInfo libelle="Version du modèle" valeur={estimation.version_modele} />
-                    <LigneInfo libelle="Méthode" valeur={estimation.methode || "—"} />
+                    <LigneInfo libelle={t("devisDetail.prixPredit")} valeur={`${formaterNombre(estimation.prix_predit, locale)} Ar`} />
+                    <LigneInfo libelle={t("devisDetail.dureePredite")} valeur={`${estimation.duree_predite} ${t("devisDetail.jours")}`} />
+                    <LigneInfo libelle={t("commandeDetail.versionModele")} valeur={estimation.version_modele} />
+                    <LigneInfo libelle={t("devisDetail.methode")} valeur={estimation.methode || "—"} />
                     <LigneInfo
-                      libelle="Score de confiance"
+                      libelle={t("devisDetail.scoreConfiance")}
                       valeur={estimation.score_confiance != null ? `${estimation.score_confiance}` : "—"}
                     />
                     <LigneInfo
-                      libelle="Date de l'estimation"
-                      valeur={estimation.date_estimation ? new Date(estimation.date_estimation).toLocaleString("fr-FR") : "—"}
+                      libelle={t("devisDetail.dateEstimation")}
+                      valeur={formaterDateHeure(estimation.date_estimation, locale)}
                     />
                   </>
                 )}
@@ -676,7 +874,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                 {/* RG33 : options de personnalisation */}
                 <Divider sx={{ my: 1.5 }} />
                 <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                  Options de personnalisation (RG33)
+                  {t("devisDetail.optionsPersonnalisation")}
                 </Typography>
                 {devis.options?.length > 0 ? (
                   devis.options.map((o) => (
@@ -695,14 +893,14 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           </Typography>
                         )}
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                          Surcoût matière : {o.surcout_matiere ? `${Number(o.surcout_matiere).toLocaleString("fr-FR")} Ar` : "—"}
+                          {t("commandeDetail.surcoutMatiere")} : {o.surcout_matiere ? `${formaterNombre(o.surcout_matiere, locale)} Ar` : "—"}
                           {" — "}
-                          Surcoût opération : {o.surcout_operation ? `${Number(o.surcout_operation).toLocaleString("fr-FR")} Ar` : "—"}
+                          {t("commandeDetail.surcoutOperation")} : {o.surcout_operation ? `${formaterNombre(o.surcout_operation, locale)} Ar` : "—"}
                           {" — "}
-                          Total : {Number(o.surcout_total).toLocaleString("fr-FR")} Ar
+                          {t("commandeDetail.total")} : {formaterNombre(o.surcout_total, locale)} Ar
                         </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                          Ajoutée le {new Date(o.date_ajout).toLocaleDateString("fr-FR")}
+                          {t("commandeDetail.ajouteeLe", { date: formaterDate(o.date_ajout, locale) })}
                         </Typography>
                       </Box>
                       {!devis.valide && peutGererDevis && (
@@ -714,7 +912,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   ))
                 ) : (
                   <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-                    Aucune option de personnalisation pour ce devis.
+                    {t("commandeDetail.aucuneOption")}
                   </Typography>
                 )}
 
@@ -725,7 +923,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       onClick={() => setAfficherFormOption((v) => !v)}
                       startIcon={<AddCircleOutlinedIcon fontSize="small" />}
                     >
-                      {afficherFormOption ? "Annuler" : "Ajouter une option"}
+                      {afficherFormOption ? t("commun.annuler") : t("commandeDetail.ajouterOption")}
                     </Button>
                     {afficherFormOption && (
                       <Box
@@ -734,7 +932,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         sx={{ mt: 1, p: 1.5, bgcolor: "action.hover", borderRadius: 1.5 }}
                       >
                         <TextField
-                          label="Libellé (ex. Pelliculage mat)"
+                          label={t("commandeDetail.labelLibelleOption")}
                           size="small"
                           fullWidth
                           margin="dense"
@@ -743,7 +941,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           required
                         />
                         <TextField
-                          label="Description"
+                          label={t("commandeDetail.labelDescription")}
                           size="small"
                           fullWidth
                           margin="dense"
@@ -752,7 +950,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         />
                         <Stack direction="row" spacing={2}>
                           <TextField
-                            label="Surcoût matière (Ar)"
+                            label={t("commandeDetail.labelSurcoutMatiere")}
                             type="number"
                             size="small"
                             margin="dense"
@@ -761,7 +959,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             onChange={(e) => setNouvelleOption((v) => ({ ...v, surcout_matiere: e.target.value }))}
                           />
                           <TextField
-                            label="Surcoût opération (Ar)"
+                            label={t("commandeDetail.labelSurcoutOperation")}
                             type="number"
                             size="small"
                             margin="dense"
@@ -771,7 +969,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           />
                         </Stack>
                         <Button type="submit" size="small" variant="outlined" sx={{ mt: 1 }} disabled={optionEnCours}>
-                          {optionEnCours ? "Ajout..." : "Ajouter"}
+                          {optionEnCours ? t("commandeDetail.ajoutEnCours") : t("commandeDetail.ajouter")}
                         </Button>
                       </Box>
                     )}
@@ -789,7 +987,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     }}
                     sx={{ textTransform: "none" }}
                   >
-                    Ouvrir la fiche devis
+                    {t("commandeDetail.ouvrirFicheDevis")}
                   </Button>
                   {estimation?.id && (
                     <Button
@@ -801,7 +999,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       }}
                       sx={{ textTransform: "none" }}
                     >
-                      Ouvrir l&apos;estimation IA
+                      {t("commandeDetail.ouvrirEstimation")}
                     </Button>
                   )}
                 </Stack>
@@ -814,7 +1012,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     onClick={() => setConfirmationValidationDevis(true)}
                     disabled={enCours}
                   >
-                    Valider le devis
+                    {t("devisDetail.validerDevis")}
                   </Button>
                 )}
               </>
@@ -823,13 +1021,137 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         </Box>
       </Box>
 
+      <Dialog open={dialogueEdition} onClose={() => setDialogueEdition(false)} fullWidth maxWidth="sm">
+        <DialogTitle sx={{ fontWeight: 700 }}>
+          {t("commandeDetail.dialogEditionTitre")}
+        </DialogTitle>
+        <Box component="form" onSubmit={gererEnregistrementCommande}>
+          <DialogContent dividers>
+            {formulaireEdition && (
+              <Stack spacing={2} sx={{ mt: 0.5 }}>
+                {erreur && <Alert severity="error">{erreur}</Alert>}
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    select
+                    label={t("commandes.form.organismeClient")}
+                    value={formulaireEdition.organisme}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, organisme: e.target.value }))}
+                    fullWidth
+                    required
+                  >
+                    {listeOrganismes.map((org) => (
+                      <MenuItem key={org.id} value={String(org.id)}>
+                        {org.nom}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    label={t("commandes.form.quantite")}
+                    type="number"
+                    value={formulaireEdition.quantite}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, quantite: e.target.value }))}
+                    fullWidth
+                    required
+                    slotProps={{ htmlInput: { min: 1 } }}
+                  />
+                </Stack>
+
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    select
+                    label={t("commandes.form.natureCommande")}
+                    value={formulaireEdition.nature}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, nature: e.target.value }))}
+                    fullWidth
+                    helperText={t("commandes.form.helperNature")}
+                  >
+                    {["SUR_CONFECTION", "STANDARDISEE"].map((code) => (
+                      <MenuItem key={code} value={code}>
+                        {t(`naturesCommande.${code}`)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    select
+                    label={t("commandes.form.typeDocument")}
+                    value={formulaireEdition.type_document}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, type_document: e.target.value }))}
+                    fullWidth
+                  >
+                    {CODES_TYPE_DOCUMENT.map((code) => (
+                      <MenuItem key={code} value={code}>
+                        {t(`commandes.form.typesDocument.${code}`)}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Stack>
+
+                <TextField
+                  select
+                  label={t("commandes.form.atelierPrevisionnel")}
+                  value={formulaireEdition.atelier}
+                  onChange={(e) => setFormulaireEdition((f) => ({ ...f, atelier: e.target.value }))}
+                  fullWidth
+                >
+                  {["SPA", "SPB"].map((code) => (
+                    <MenuItem key={code} value={code}>
+                      {code} — {t(`commandes.form.ateliers.${code}`)}
+                    </MenuItem>
+                  ))}
+                </TextField>
+
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                  <TextField
+                    label={t("commandes.form.delaiContractuel")}
+                    type="date"
+                    value={formulaireEdition.delai_contractuel}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, delai_contractuel: e.target.value }))}
+                    fullWidth
+                    slotProps={{ inputLabel: { shrink: true } }}
+                    helperText={t("commandes.form.helperDelai")}
+                  />
+                  <TextField
+                    label={t("commandes.form.livraisonSouhaitee")}
+                    type="date"
+                    value={formulaireEdition.date_livraison_souhaitee}
+                    onChange={(e) => setFormulaireEdition((f) => ({ ...f, date_livraison_souhaitee: e.target.value }))}
+                    fullWidth
+                    slotProps={{ inputLabel: { shrink: true } }}
+                    helperText={t("commandes.form.helperLivraison")}
+                  />
+                </Stack>
+
+                {delaiManquant && <Alert severity="warning">{t("commandeDetail.alerteDelaiRequis")}</Alert>}
+              </Stack>
+            )}
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2 }}>
+            <Button onClick={() => setDialogueEdition(false)} color="inherit" sx={{ textTransform: "none" }}>
+              {t("commun.annuler")}
+            </Button>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={
+                enCoursEdition
+                || delaiManquant
+                || !formulaireEdition?.organisme
+                || !formulaireEdition?.quantite
+              }
+            >
+              {t("commun.enregistrer")}
+            </Button>
+          </DialogActions>
+        </Box>
+      </Dialog>
+
       <ConfirmDialog
         ouvert={confirmationValidationDevis}
-        titre="Valider ce devis ?"
-        message="La commande passera au statut « Validée » et un dossier de fabrication sera généré automatiquement, avec affectation d'atelier et réservation des matières nécessaires (RG4, RG5, RG8, RG34)."
+        titre={t("devisDetail.validerCeDevis")}
+        message={t("devisDetail.messageValidation")}
         icone={<FactCheckIcon sx={{ fontSize: 24 }} />}
         couleur="success"
-        texteConfirmer="Valider"
+        texteConfirmer={t("devisDetail.valider")}
         enCours={enCours}
         onConfirmer={gererValidationDevis}
         onAnnuler={() => setConfirmationValidationDevis(false)}
@@ -837,14 +1159,26 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
 
       <ConfirmDialog
         ouvert={confirmationCreationDossier}
-        titre="Créer le dossier de fabrication ?"
-        message="Un dossier sera créé pour la commande et affecté à l'atelier de production."
+        titre={t("commandeDetail.creerDossierTitre")}
+        message={t("commandeDetail.creerDossierMessage")}
         icone={<FolderOpenIcon sx={{ fontSize: 24 }} />}
         couleur="primary"
-        texteConfirmer="Créer le dossier"
+        texteConfirmer={t("commandeDetail.creerDossierConfirmer")}
         enCours={enCours}
         onConfirmer={gererCreationDossier}
         onAnnuler={() => setConfirmationCreationDossier(false)}
+      />
+
+      <ConfirmDialog
+        ouvert={confirmationAnnulation}
+        titre={t("commandeDetail.annulerTitre")}
+        message={t("commandeDetail.annulerMessage", { numero: commande.numero })}
+        icone={<CancelOutlinedIcon sx={{ fontSize: 24 }} />}
+        couleur="error"
+        texteConfirmer={t("commandeDetail.annulerConfirmer")}
+        enCours={enCours}
+        onConfirmer={gererAnnulation}
+        onAnnuler={() => setConfirmationAnnulation(false)}
       />
     </Box>
   );

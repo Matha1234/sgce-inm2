@@ -14,6 +14,7 @@
  * est désactivé avec la mention « Non disponible pour cette vue ».
  */
 import { useState } from "react";
+import { useLangue } from "../../i18n/LangueProvider";
 import {
   Box, Button, CircularProgress, Divider, ListItemIcon, ListItemText,
   Menu, MenuItem, Typography,
@@ -31,38 +32,41 @@ const COULEUR_FORMAT = {
   word: "#2b579a",
 };
 
-const FORMATS = [
-  {
-    type: "pdf",
-    icone: <PictureAsPdfIcon fontSize="small" />,
-    libelle: "PDF",
-    description: "Document figé, prêt à imprimer",
-  },
-  {
-    type: "excel",
-    icone: <TableChartIcon fontSize="small" />,
-    libelle: "Excel",
-    description: "Tableau de données modifiable (.xlsx)",
-  },
-  {
-    type: "word",
-    icone: <DescriptionIcon fontSize="small" />,
-    libelle: "Word",
-    description: "Document éditable (.docx)",
-  },
-];
-
 export default function BoutonExport({
   surPdf,
   surExcel,
   surWord,
-  libelle = "Exporter",
+  libelle,
   taille = "small",
   compact = false,
   couleur = "primary",
   desactive = false,
   sx,
 }) {
+  const { t } = useLangue();
+  const libelleEffectif = libelle ?? t("commun.exporter");
+
+  const FORMATS = [
+    {
+      type: "pdf",
+      icone: <PictureAsPdfIcon fontSize="small" />,
+      libelle: "PDF",
+      description: t("commun.pdfDescription"),
+    },
+    {
+      type: "excel",
+      icone: <TableChartIcon fontSize="small" />,
+      libelle: "Excel",
+      description: t("commun.excelDescription"),
+    },
+    {
+      type: "word",
+      icone: <DescriptionIcon fontSize="small" />,
+      libelle: "Word",
+      description: t("commun.wordDescription"),
+    },
+  ];
+
   const [ancrage, setAncrage] = useState(null);
   const [enCours, setEnCours] = useState(null);
 
@@ -101,7 +105,7 @@ export default function BoutonExport({
           ...sx,
         }}
       >
-        {enCours ? `Export ${enCours.toUpperCase()}…` : libelle}
+        {enCours ? t("commun.exportEnCours", { format: enCours.toUpperCase() }) : libelleEffectif}
       </Button>
 
       <Menu
@@ -121,7 +125,7 @@ export default function BoutonExport({
             color: "text.secondary", fontWeight: 700, letterSpacing: 0.4,
           }}
         >
-          FORMAT DU DOCUMENT
+          {t("commun.formatDocument")}
         </Typography>
         <Divider sx={{ mb: 0.5 }} />
 
@@ -146,7 +150,7 @@ export default function BoutonExport({
                 secondary={
                   disponible
                     ? f.description
-                    : "Non disponible pour cette vue"
+                    : t("commun.nonDisponibleVue")
                 }
               />
               {enCours === f.type && (

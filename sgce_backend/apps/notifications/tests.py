@@ -1,3 +1,6 @@
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from apps.commandes.models import (
@@ -15,10 +18,17 @@ from .models import Notification
 
 class MouvementStockNotificationTests(TestCase):
     """
-    Couvre le signal `_notifier_mouvement_stock` (RG18 étendu au stock) :
-    - une sortie rattachée à un dossier notifie le Chef d'atelier ;
-    - le franchissement du seuil de sécurité notifie le Magasinier et
-      l'Administrateur, une seule fois au moment de la transition.
+    Couvre le signal `_notifier_mouvement_stock` (RG18 étendu au stock).
+
+    Deux niveaux de notification coexistent, tels que voulus par le code
+    (bloc « notification systématique » introduit avec la boucle PR-07) :
+    - toute action sur un article (entrée, sortie, réservation) est confirmée
+      au Magasinier et à l'Administrateur ;
+    - le franchissement du seuil de sécurité déclenche en plus une alerte, une
+      seule fois, au moment de la transition du « hors alerte » vers « en alerte ».
+
+    Les assertions distinguent donc les deux catégories par leur message afin
+    de vérifier chacune séparément.
     """
 
     def setUp(self):
@@ -51,6 +61,21 @@ class MouvementStockNotificationTests(TestCase):
             seuil_securite=20,
         )
 
+    def _alertes_seuil(self, destinataire):
+        """Notifications de stock portant sur le franchissement du seuil."""
+        return Notification.objects.filter(
+            destinataire=destinataire,
+            categorie=Notification.Categorie.STOCK,
+            message__contains="seuil de sécurité",
+        )
+
+    def _mouvements_notifies(self, destinataire):
+        return Notification.objects.filter(
+            destinataire=destinataire,
+            categorie=Notification.Categorie.STOCK,
+            message__contains="enregistrée",
+        )
+
     def test_sortie_rattachee_a_un_dossier_notifie_le_chef_atelier(self):
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
@@ -80,11 +105,10 @@ class MouvementStockNotificationTests(TestCase):
         self.assertTrue(self.article.est_en_alerte)
 
         for user in (self.magasinier, self.admin):
-            notifs = Notification.objects.filter(
-                destinataire=user, categorie=Notification.Categorie.STOCK
-            )
-            self.assertEqual(notifs.count(), 1)
-            self.assertIn("seuil de sécurité", notifs.first().message)
+            self.assertEqual(self._alertes_seuil(user).count(), 1)
+            self.assertIn("seuil de sécurité", self._alertes_seuil(user).first().message)
+            # Le mouvement lui-même est confirmé séparément.
+            self.assertEqual(self._mouvements_notifies(user).count(), 1)
 
     def test_pas_de_notification_repetee_si_deja_en_alerte(self):
         with self.captureOnCommitCallbacks(execute=True):
@@ -100,12 +124,10 @@ class MouvementStockNotificationTests(TestCase):
                 quantite=5,
             )
 
-        notifs = Notification.objects.filter(
-            destinataire=self.magasinier, categorie=Notification.Categorie.STOCK
-        )
+        notifs = self._alertes_seuil(self.magasinier)
         self.assertEqual(notifs.count(), 1)
 
-    def test_entree_sans_alerte_ne_notifie_pas_le_magasinier(self):
+    def test_entree_ne_declenche_pas_d_alerte_de_seuil(self):
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
                 article=self.article,
@@ -113,8 +135,105 @@ class MouvementStockNotificationTests(TestCase):
                 quantite=50,
             )
 
-        self.assertFalse(
-            Notification.objects.filter(
-                destinataire=self.magasinier, categorie=Notification.Categorie.STOCK
-            ).exists()
+        self.assertEqual(self._alertes_seuil(self.magasinier).count(), 0)
+        # Le magasinier reste informé du mouvement (notification systématique).
+        self.assertEqual(self._mouvements_notifies(self.magasinier).count(), 1)
+
+
+class AlerteSeuilSortieCouverteParReservationTests(TestCase):
+    """
+    P2 : pour une SORTIE, seule la part « hors réservation » entame le stock
+    disponible ; la part couverte par la réservation du dossier en avait déjà
+    été retranchée à la réservation. Le signal recalculait le « disponible avant
+    » avec la quantité totale, ce qui faisait apparaitre une baisse fictive et
+    générait une alerte de seuil en double à la sortie physique.
+    """
+
+    def setUp(self):
+        self.magasinier = Utilisateur.objects.create_user(
+            username="mag-seuil", password="x", role=Utilisateur.Role.MAGASINIER
         )
+        self.chef = Utilisateur.objects.create_user(
+            username="chef-seuil", password="x", role=Utilisateur.Role.CHEF_ATELIER
+        )
+        self.atelier = Atelier.objects.create(nom=Atelier.Nom.SPB, chef_atelier=self.chef)
+        organisme = OrganismeClient.objects.create(
+            nom="Client seuil", type=OrganismeClient.TypeOrganisme.PARTICULIER
+        )
+        commande = Commande.objects.create(organisme=organisme, quantite=10)
+        self.dossier = DossierFabrication.objects.create(commande=commande, atelier=self.atelier)
+
+    def _article(self, stock, seuil):
+        return Article.objects.create(
+            designation="Papier couverture test",
+            quantite_stock=stock,
+            seuil_securite=seuil,
+        )
+
+    def _mouvement(self, article, type_mouvement, quantite):
+        with self.captureOnCommitCallbacks(execute=True):
+            return MouvementStock.objects.create(
+                article=article,
+                dossier=self.dossier,
+                type_mouvement=type_mouvement,
+                quantite=quantite,
+            )
+
+    def _alertes(self):
+        return Notification.objects.filter(
+            destinataire=self.magasinier,
+            categorie=Notification.Categorie.STOCK,
+            message__contains="seuil de sécurité",
+        )
+
+    def test_sortie_entierement_couverte_ne_duplique_pas_l_alerte(self):
+        article = self._article(stock=100, seuil=40)
+        self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 60)
+        # 100 - 60 = 40, seuil atteint : l'alerte est bien partie a la reservation.
+        self.assertEqual(self._alertes().count(), 1)
+
+        self._mouvement(article, MouvementStock.TypeMouvement.SORTIE, 60)
+        article.refresh_from_db()
+        self.assertEqual(article.quantite_stock, Decimal("40.00"))
+        self.assertEqual(article.quantite_reservee, Decimal("0.00"))
+        self.assertEqual(article.quantite_disponible, Decimal("40.00"))
+        # Le disponible n'a pas bougé : aucune nouvelle alerte a la sortie.
+        self.assertEqual(self._alertes().count(), 1)
+
+    def test_sortie_partiellement_couverte_declenche_l_alerte_reelle(self):
+        article = self._article(stock=100, seuil=20)
+        self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 40)
+        self.assertEqual(self._alertes().count(), 0)
+
+        # Sortie de 80 dont 40 couverts par la reservation : seuls 40 entament
+        # le disponible, qui passe de 60 a 20 — sous le seuil. L'alerte doit partir.
+        self._mouvement(article, MouvementStock.TypeMouvement.SORTIE, 80)
+        article.refresh_from_db()
+        self.assertTrue(article.est_en_alerte)
+        self.assertEqual(self._alertes().count(), 1)
+
+    def test_liberation_confirmee_et_ne_declenche_pas_d_alerte(self):
+        """La liberation (mouvement inverse d'une reservation) rend du disponible."""
+        article = self._article(stock=100, seuil=20)
+        self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 90)
+        self.assertEqual(self._alertes().count(), 1)
+
+        self._mouvement(article, MouvementStock.TypeMouvement.LIBERATION, 90)
+        article.refresh_from_db()
+        self.assertEqual(article.quantite_reservee, Decimal("0.00"))
+        self.assertEqual(article.quantite_disponible, Decimal("100.00"))
+        self.assertFalse(article.est_en_alerte)
+
+        notification = Notification.objects.filter(
+            destinataire=self.magasinier,
+            message__contains="Libération",
+        ).first()
+        self.assertIsNotNone(notification, "le libellé « Libération » doit apparaitre dans la notification")
+        # Retour au-dessus du seuil : pas d'alerte supplementaire.
+        self.assertEqual(self._alertes().count(), 1)
+
+    def test_liberation_superieure_a_la_reservation_refusee(self):
+        article = self._article(stock=100, seuil=20)
+        self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 30)
+        with self.assertRaises(ValidationError):
+            self._mouvement(article, MouvementStock.TypeMouvement.LIBERATION, 50)

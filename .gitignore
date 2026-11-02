@@ -1,5 +1,6 @@
 .env
 certs/
+certs-ca/
 venv/
 __pycache__/
 *.pyc

@@ -17,11 +17,45 @@ from .models import (
 )
 
 
+def _objets_prefetches(obj, relation, sous_relation):
+    """
+    Récupère les objets d'une relation imbriquée depuis le cache de
+    ``prefetch_related``.
+
+    Retourne ``None`` si le cache n'est pas disponible (ou incomplet), pour
+    laisser l'appelant retomber sur une requête unique plutôt que de
+    déclencher une requête par ligne.
+    """
+    lignes = getattr(obj, "_prefetched_objects_cache", {}).get(relation)
+    if lignes is None:
+        return None
+    resultat = []
+    for ligne in lignes:
+        if sous_relation not in getattr(ligne, "_prefetched_objects_cache", {}):
+            return None
+        resultat.extend(getattr(ligne, sous_relation).all())
+    return resultat
+
+
 class OrganismeClientSerializer(serializers.ModelSerializer):
+    type_display = serializers.CharField(source="get_type_display", read_only=True)
+    nombre_commandes = serializers.SerializerMethodField()
+
     class Meta:
         model = OrganismeClient
-        fields = ["id", "nom", "type", "adresse", "nif_stat", "telephone", "email", "contact_principal", "date_creation"]
-        read_only_fields = ["date_creation"]
+        fields = [
+            "id", "nom", "type", "type_display", "adresse", "nif_stat",
+            "telephone", "email", "contact_principal", "nombre_commandes",
+            "date_creation",
+        ]
+        read_only_fields = ["date_creation", "type_display", "nombre_commandes"]
+
+    def get_nombre_commandes(self, obj):
+        """Compteur annoté par la vue (évite une requête par organisme)."""
+        valeur = getattr(obj, "nombre_commandes", None)
+        if valeur is None:
+            return obj.commandes.count()
+        return valeur
 
 
 class EstimationIAResumeSerializer(serializers.Serializer):
@@ -269,16 +303,20 @@ class DevisSerializer(serializers.ModelSerializer):
 
     def get_lignes_matiere_detail(self, obj):
         """Expose le detail matiere de toutes les LigneDevis du devis (RG39)."""
-        lignes = LigneMatiereDevis.objects.filter(
-            ligne_devis__devis=obj
-        ).select_related("article")
+        lignes = _objets_prefetches(obj, "lignes_devis", "lignes_matiere")
+        if lignes is None:
+            lignes = LigneMatiereDevis.objects.filter(
+                ligne_devis__devis=obj
+            ).select_related("article")
         return LigneMatiereDevisSerializer(lignes, many=True).data
 
     def get_lignes_operation_detail(self, obj):
         """Expose le detail operation de toutes les LigneDevis du devis (RG39)."""
-        lignes = LigneOperationDevis.objects.filter(
-            ligne_devis__devis=obj
-        ).select_related("poste")
+        lignes = _objets_prefetches(obj, "lignes_devis", "lignes_operation")
+        if lignes is None:
+            lignes = LigneOperationDevis.objects.filter(
+                ligne_devis__devis=obj
+            ).select_related("poste")
         return LigneOperationDevisSerializer(lignes, many=True).data
 
     def validate_remarques_lignes(self, valeur):
@@ -494,12 +532,35 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
             "id", "commande", "commande_numero", "numero_dossier",
             "atelier", "atelier_nom", "statut_production", "date_creation", "date_cloture", "etapes",
         ]
-        read_only_fields = ["numero_dossier", "date_creation", "commande", "atelier", "date_cloture"]
+        # Correction : le champ commande etait en lecture seule. Le bouton de
+        # creation manuelle du dossier (repli officiel quand la generation
+        # automatique RG4 a echoue) poste uniquement la commande : ce champ etait
+        # silencieusement ignore, validated_data restait vide, et Django tentait
+        # une insertion avec commande_id / atelier_id NULL -> erreur 500
+        # ORA-01400 au lieu de creer le dossier. La commande reste non modifiable
+        # apres la creation (garde dans validate()).
+        read_only_fields = ["numero_dossier", "date_creation", "atelier", "date_cloture"]
         extra_kwargs = {"atelier": {"required": False}}
 
     def validate(self, attrs):
         """RG5 : dossier cree uniquement pour une commande validee, une seule fois."""
         commande = attrs.get("commande") or getattr(self.instance, "commande", None)
+
+        # P2 : une commande annulée ne doit plus pouvoir progresser en
+        # production. Sans cette garde, le Chef d'atelier pouvait faire passer a
+        # EN_COURS / TERMINE le dossier d'une commande pourtant annulée — et
+        # jusqu'à l'émission d'une facture définitive (RG13) sur du travail qui
+        # n'a plus lieu d'être.
+        if commande is not None and commande.statut == Commande.Statut.ANNULEE:
+            raise serializers.ValidationError(
+                {
+                    "commande": (
+                        "Cette commande est annulée : son dossier de fabrication "
+                        "ne peut plus être créé ni progressé."
+                    )
+                }
+            )
+
         if commande and self.instance is None:
             if commande.statut != Commande.Statut.VALIDEE:
                 raise serializers.ValidationError(
@@ -508,6 +569,13 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
             if hasattr(commande, "dossier_fabrication"):
                 raise serializers.ValidationError(
                     {"commande": "Cette commande dispose déjà d'un dossier de fabrication (RG5)."}
+                )
+
+        # Une fois le dossier cree, il reste rattache a sa commande a vie.
+        if self.instance is not None and "commande" in attrs:
+            if attrs["commande"].pk != self.instance.commande_id:
+                raise serializers.ValidationError(
+                    {"commande": "La commande d'un dossier de fabrication ne peut pas être modifiée."}
                 )
 
         # Correctif : Commande.atelier (texte, choisi des la creation de la
@@ -543,10 +611,15 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
         Correctif : des qu'un dossier de fabrication existe, il devient la
         source de verite pour l'atelier (RG6). On resynchronise
         Commande.atelier pour eliminer toute divergence entre les deux champs.
+
+        Correction P1 : save() remplace queryset.update() - aucune transition
+        d'etat ne doit contourner les signaux (notifications RG18), et
+        l'instance en memoire reste coherente avec la base.
         """
         nom_atelier = dossier.atelier.nom
         if dossier.commande.atelier != nom_atelier:
-            Commande.objects.filter(pk=dossier.commande_id).update(atelier=nom_atelier)
+            dossier.commande.atelier = nom_atelier
+            dossier.commande.save(update_fields=["atelier"])
 
     @staticmethod
     def _synchroniser_statut_commande(dossier):
@@ -559,12 +632,18 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
         uniquement par l'emission de la facture definitive (RG13), jamais
         par le statut du dossier. Les statuts ANNULEE/LIVREE ne sont jamais
         ecrases.
+
+        Correction P1 : save() remplace queryset.update() pour que le passage
+        EN_PRODUCTION / VALIDEE declenche la notification automatique RG18.
         """
-        statut_commande = dossier.commande.statut
+        commande = dossier.commande
+        statut_commande = commande.statut
         if dossier.statut_production == DossierFabrication.Statut.EN_COURS and statut_commande == Commande.Statut.VALIDEE:
-            Commande.objects.filter(pk=dossier.commande_id).update(statut=Commande.Statut.EN_PRODUCTION)
+            commande.statut = Commande.Statut.EN_PRODUCTION
+            commande.save(update_fields=["statut"])
         elif dossier.statut_production == DossierFabrication.Statut.CREE and statut_commande == Commande.Statut.EN_PRODUCTION:
-            Commande.objects.filter(pk=dossier.commande_id).update(statut=Commande.Statut.VALIDEE)
+            commande.statut = Commande.Statut.VALIDEE
+            commande.save(update_fields=["statut"])
 
 
 class ArticleSerializer(serializers.ModelSerializer):

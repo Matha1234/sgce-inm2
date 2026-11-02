@@ -3,7 +3,7 @@ from rest_framework import generics
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.utilisateurs.permissions import IsAdmin, IsChefAtelier, IsRole
+from apps.utilisateurs.permissions import IsChefAtelier, IsRole
 
 from .models import ControlePrixRevient
 from .serializers import ControlePrixRevientSerializer, TableauBordRentabiliteSerializer
@@ -59,10 +59,16 @@ class TableauBordRentabiliteView(APIView):
     """
     GET /api/controles/tableau-bord/
     Indicateurs synthétiques de rentabilité pour la Direction (EF-7.1, PR-10).
-    Réservé à l'Administrateur.
+
+    Correction P1 : la vue était réservée à l'Admin ([IsAdmin]) alors que le
+    tableau de bord du frontend demande cet indicateur pour ADMIN *et*
+    AGENT_SDO ; la réponse 403 était avalée par un .catch() et l'onglet
+    « Rentabilité » restait définitivement vide pour l'Agent SDO. On applique
+    désormais la même règle de lecture que GET /api/controles/
+    (IsConsultControle : Admin, Agent SDO, Chef d'atelier).
     """
 
-    permission_classes = [IsAdmin]
+    permission_classes = [IsConsultControle]
 
     def get(self, request):
         queryset = ControlePrixRevient.objects.all()

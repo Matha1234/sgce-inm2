@@ -6,6 +6,8 @@ import {
   AreaChart, Area, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
 
+import { useLangue } from "../../i18n/LangueProvider";
+
 /**
  * Bibliothèque de cartes graphiques compactes (anneaux, donuts, barres
  * comparées, tendances, escaliers) — identité visuelle commune à toutes
@@ -48,8 +50,9 @@ export function CarteAnneau({ titre, pourcentage, libelleValeur, couleur = "#156
 // Anneau multi-segments avec légende (répartition) — pour un statut avec
 // plusieurs catégories.
 export function CarteDonutLegende({ titre, segments }) {
+  const { t } = useLangue();
   const total = segments.reduce((s, x) => s + x.value, 0);
-  const donnees = total > 0 ? segments : [{ label: "Aucune donnée", value: 1, couleur: "#e0e0e0" }];
+  const donnees = total > 0 ? segments : [{ label: t("cartes.aucuneDonnee"), value: 1, couleur: "#e0e0e0" }];
   return (
     <Card sx={{ height: "100%", boxShadow: 1 }}>
       <CardContent>
@@ -68,7 +71,7 @@ export function CarteDonutLegende({ titre, segments }) {
             </ResponsiveContainer>
             <Box sx={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column" }}>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1 }}>{total}</Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10 }}>total</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10 }}>{t("cartes.total")}</Typography>
             </Box>
           </Box>
           <Stack spacing={0.85} sx={{ minWidth: 0, flex: 1 }}>
@@ -90,11 +93,13 @@ export function CarteDonutLegende({ titre, segments }) {
 
 // Paires de barres horizontales comparant charge vs capacité par atelier
 export function CarteComparaisonBarres({ titre, groupes }) {
+  const { t } = useLangue();
+
   if (!groupes || groupes.length === 0) {
     return (
       <Box sx={{ width: "100%", py: 2, textAlign: "center" }}>
         <Typography variant="body2" color="text.secondary">
-          Aucun atelier à afficher.
+          {t("cartes.aucunAtelier")}
         </Typography>
       </Box>
     );
@@ -127,7 +132,7 @@ export function CarteComparaisonBarres({ titre, groupes }) {
               </Typography>
               {g.chef && (
                 <Typography variant="caption" color="text.secondary">
-                  Chef : {g.chef}
+                  {t("cartes.chef", { nom: g.chef })}
                 </Typography>
               )}
             </Stack>
@@ -173,13 +178,15 @@ export function CarteComparaisonBarres({ titre, groupes }) {
 }
 
 // Liste de barres de progression horizontales (ex. niveaux de stock).
-export function CarteProgressionListe({ titre, lignes, texteVide = "Aucune donnée." }) {
+export function CarteProgressionListe({ titre, lignes, texteVide }) {
+  const { t } = useLangue();
+
   return (
     <Card sx={{ height: "100%", boxShadow: 1 }}>
       <CardContent>
         <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 2 }}>{titre}</Typography>
         {lignes.length === 0 ? (
-          <Typography variant="body2" color="text.secondary">{texteVide}</Typography>
+          <Typography variant="body2" color="text.secondary">{texteVide || t("cartes.aucuneDonneePoint")}</Typography>
         ) : (
           <Stack spacing={1.5}>
             {lignes.map((l) => (
@@ -205,7 +212,9 @@ export function CarteProgressionListe({ titre, lignes, texteVide = "Aucune donn�
 }
 
 // Tendance (aire dégradée) — évolution d'une valeur dans le temps.
-export function CarteTendance({ titre, data, mode, cleValeur = "nombre", nomSerie = "Valeur", idDegrade = "degradeTendance" }) {
+export function CarteTendance({ titre, data, mode, cleValeur = "nombre", nomSerie, idDegrade = "degradeTendance" }) {
+  const { t } = useLangue();
+
   return (
     <Card sx={{ boxShadow: 1 }}>
       <CardContent>
@@ -223,7 +232,7 @@ export function CarteTendance({ titre, data, mode, cleValeur = "nombre", nomSeri
               <XAxis dataKey="periode" tick={{ fontSize: 11, fill: mode === "sombre" ? "#bdbdbd" : "#616161" }} axisLine={false} tickLine={false} />
               <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: mode === "sombre" ? "#bdbdbd" : "#616161" }} axisLine={false} tickLine={false} width={28} />
               <Tooltip contentStyle={{ borderRadius: 8, border: `1px solid ${mode === "sombre" ? "rgba(255,255,255,0.2)" : "#e0e0e0"}`, fontSize: 12 }} />
-              <Area type="monotone" dataKey={cleValeur} name={nomSerie} stroke="#1565c0" strokeWidth={2} fill={`url(#${idDegrade})`} />
+              <Area type="monotone" dataKey={cleValeur} name={nomSerie || t("cartes.serieValeur")} stroke="#1565c0" strokeWidth={2} fill={`url(#${idDegrade})`} />
             </AreaChart>
           </ResponsiveContainer>
         </Box>

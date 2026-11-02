@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, IconButton, InputAdornment, keyframes, Paper, Snackbar, Stack,
-  TextField, Typography, useTheme,
+  TextField, Tooltip, Typography, useTheme,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
@@ -13,11 +13,16 @@ import CloseIcon from "@mui/icons-material/Close";
 import LockResetIcon from "@mui/icons-material/LockReset";
 import MailOutlinedIcon from "@mui/icons-material/MailOutlined";
 import MarkEmailReadIcon from "@mui/icons-material/MarkEmailRead";
+import DarkModeIcon from "@mui/icons-material/DarkMode";
+import LightModeIcon from "@mui/icons-material/LightMode";
 import { useDispatch, useSelector } from "react-redux";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { demanderReinitialisationMotDePasse, recupererProfil, seConnecter } from "../api/authApi";
 import { setTokens, setUtilisateur, logout } from "../store/authSlice";
+import { basculerMode } from "../store/themeSlice";
+import { useLangue } from "../i18n/LangueProvider";
+import SelecteurLangue from "../components/common/SelecteurLangue";
 import logoInm from "../assets/logo-inm.png";
 
 const CLE_EVENEMENT_AUTH = "sgcfc_evenement_auth";
@@ -35,12 +40,13 @@ const drift = keyframes`
 
 export default function LoginPage() {
   const dispatch = useDispatch();
-  const navigate = useNavigate();
   const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const theme = useTheme();
   const sombre = theme.palette.mode === "dark";
   const { estAuthentifie } = useSelector((state) => state.auth);
+  const { t } = useLangue();
 
   // Depuis l'email nouveau compte (?nouveau=1) ou apres reset MDP (?deconnexion=1)
   const forcerLogin =
@@ -81,8 +87,9 @@ export default function LoginPage() {
     }
   }, []);
 
-  // Ne redirige vers le tableau de bord que si session active ET pas forcerLogin
-  if (estAuthentifie && !forcerLogin) {
+  // Redirection auto seulement si déjà connecté, pas pendant une soumission en cours,
+  // et pas en mode forcerLogin (lien email / reset)
+  if (estAuthentifie && !forcerLogin && !enCours) {
     const destination = location.state?.from?.pathname || "/";
     return <Navigate to={destination} replace />;
   }
@@ -92,22 +99,43 @@ export default function LoginPage() {
     setErreur("");
     setEnCours(true);
     try {
-      const { access, refresh } = await seConnecter(username, password);
+      const { access, refresh, utilisateur } = await seConnecter(username, password);
+
+      // 1) Tokens d'abord (axiosClient pourra appeler l'API)
       dispatch(setTokens({ access, refresh }));
-      const profil = await recupererProfil();
+
+      // 2) Profil : renvoyé directement par /auth/login/ (pas d'aller-retour
+      //    supplémentaire vers /auth/me/) ; repli sur /auth/me/ pour les
+      //    backends plus anciens.
+      const profil = utilisateur || (await recupererProfil());
       dispatch(setUtilisateur(profil));
+
       sessionStorage.setItem(
         CLE_EVENEMENT_AUTH,
-        JSON.stringify({ type: "connexion", nom: profil?.first_name || profil?.username || "" })
+        JSON.stringify({
+          type: "connexion",
+          nom: profil?.first_name || profil?.username || "",
+        })
       );
-      navigate("/", { replace: true });
+
+      // 3) Navigation côté client : pas de rechargement complet de
+      //    l'application (le bundle ~1,25 Mo n'est pas re-téléchargé).
+      //    `enCours` reste vrai pour empêcher la redirection automatique de
+      //    se déclencher avant cette navigation.
+      navigate(location.state?.from?.pathname || "/", { replace: true });
     } catch (err) {
+      // En cas d'échec partiel, ne pas laisser une demi-session
+      dispatch(logout());
       if (err.response && err.response.status === 401) {
-        setErreur("Identifiant ou mot de passe incorrect.");
+        setErreur(t("login.erreurIdentifiants"));
+      } else if (err.response && err.response.status === 429) {
+        // Plafond de tentatives par adresse IP (P3) : le serveur répond 429
+        // avec un message anglais, on le traduit pour ne pas exposer de
+        // texte non localisé à l'utilisateur.
+        setErreur(t("login.erreurTropDeTentatives"));
       } else {
-        setErreur("Impossible de contacter le serveur. Vérifiez que le backend est démarré.");
+        setErreur(t("login.erreurServeur"));
       }
-    } finally {
       setEnCours(false);
     }
   };
@@ -121,9 +149,11 @@ export default function LoginPage() {
       setReinitialisationEnvoyee(true);
     } catch (err) {
       if (err.response && err.response.status === 404) {
-        setErreurReinitialisation("Aucun compte actif n'est associé à cette adresse email.");
+        setErreurReinitialisation(t("login.erreurAucunCompte"));
+      } else if (err.response && err.response.status === 429) {
+        setErreurReinitialisation(t("login.erreurTropDeDemandes"));
       } else {
-        setErreurReinitialisation("Impossible d'envoyer l'email. Veuillez réessayer plus tard.");
+        setErreurReinitialisation(t("login.erreurEnvoi"));
       }
     } finally {
       setEnvoiReinitialisation(false);
@@ -195,6 +225,34 @@ export default function LoginPage() {
         color: "text.primary",
       }}
     >
+      <Box sx={{ position: "absolute", top: 14, right: 14, zIndex: 3 }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          {/* Bascule clair / sombre identique à celle de la navbar : le mode
+          pilote toute l'application via state.theme.mode. Style aligné sur la
+          pastille du sélecteur de langue pour former une paire homogène. */}
+          <Tooltip title={sombre ? t("navbar.modeClair") : t("navbar.modeSombre")}>
+            <IconButton
+              size="small"
+              aria-label={sombre ? t("navbar.modeClair") : t("navbar.modeSombre")}
+              onClick={() => dispatch(basculerMode())}
+              sx={{
+                bgcolor: "background.paper",
+                border: "1px solid",
+                borderColor: "divider",
+                boxShadow: 1,
+                color: "primary.main",
+                width: 36,
+                height: 36,
+                "&:hover": { bgcolor: "action.hover" },
+              }}
+            >
+              {sombre ? <LightModeIcon fontSize="small" /> : <DarkModeIcon fontSize="small" />}
+            </IconButton>
+          </Tooltip>
+          <SelecteurLangue />
+        </Stack>
+      </Box>
+
       <Box
         sx={{
           position: "absolute",
@@ -311,8 +369,7 @@ export default function LoginPage() {
               maxWidth: 250,
             }}
           >
-            Gestion des coûts, de la fabrication et du contrôle du prix de
-            revient pour l&apos;Imprimerie Nationale.
+            {t("login.tagline")}
           </Typography>
 
           <Box
@@ -330,7 +387,7 @@ export default function LoginPage() {
               color: "inherit",
             }}
           >
-            Espace sécurisé
+            {t("login.espaceSecurise")}
           </Box>
         </Box>
 
@@ -390,14 +447,14 @@ export default function LoginPage() {
               <LockOutlinedIcon sx={{ fontSize: 24 }} />
             </Box>
             <Typography sx={{ fontWeight: 800, fontSize: 18, mb: 0.3, textAlign: "center", color: "text.primary" }}>
-              Bienvenue
+              {t("login.bienvenue")}
             </Typography>
             <Typography
               variant="caption"
               color="text.secondary"
               sx={{ fontSize: 12.5, textAlign: "center", display: "block" }}
             >
-              Connectez-vous pour accéder au système.
+              {t("login.invite")}
             </Typography>
           </Box>
 
@@ -409,7 +466,7 @@ export default function LoginPage() {
 
           <Box component="form" onSubmit={gererSoumission} noValidate sx={{ width: "100%" }}>
             <TextField
-              label="Identifiant"
+              label={t("login.identifiant")}
               size="small"
               fullWidth
               value={username}
@@ -436,7 +493,7 @@ export default function LoginPage() {
             />
 
             <TextField
-              label="Mot de passe"
+              label={t("login.motDePasse")}
               type={motDePasseVisible ? "text" : "password"}
               size="small"
               fullWidth
@@ -491,7 +548,7 @@ export default function LoginPage() {
                   color: "primary.main",
                 }}
               >
-                Mot de passe oublié ?
+                {t("login.motDePasseOublie")}
               </Button>
             </Box>
 
@@ -526,7 +583,7 @@ export default function LoginPage() {
               }}
             >
               {enCours && <CircularProgress size={18} color="inherit" sx={{ mr: 1 }} />}
-              {enCours ? "Connexion…" : "Se connecter"}
+              {enCours ? t("login.connexionEnCours") : t("login.seConnecter")}
             </Button>
           </Box>
 
@@ -541,7 +598,7 @@ export default function LoginPage() {
               display: "block",
             }}
           >
-            © {new Date().getFullYear()} Imprimerie Nationale de Madagascar
+            {t("login.copyright", { annee: new Date().getFullYear() })}
           </Typography>
         </Paper>
       </Box>
@@ -574,7 +631,7 @@ export default function LoginPage() {
           <Stack direction="row" alignItems="center" spacing={1}>
             <LockResetIcon color="primary" sx={{ fontSize: 22 }} />
             <Typography sx={{ fontWeight: 700, fontSize: 15 }}>
-              Réinitialiser le mot de passe
+              {t("login.resetTitre")}
             </Typography>
           </Stack>
           <IconButton onClick={fermerDialogueMotDePasseOublie} size="small" sx={{ color: "text.secondary" }}>
@@ -586,21 +643,19 @@ export default function LoginPage() {
             <Stack alignItems="center" spacing={1.25} sx={{ py: 1 }}>
               <MarkEmailReadIcon color="success" sx={{ fontSize: 42 }} />
               <Typography variant="body2" textAlign="center" sx={{ fontWeight: 600, color: "text.primary" }}>
-                Instructions envoyées
+                {t("login.resetEnvoyee")}
               </Typography>
               <Typography variant="caption" color="text.secondary" textAlign="center">
-                Si un compte est associé à cette adresse, un email de réinitialisation
-                vient d&apos;être envoyé.
+                {t("login.resetEnvoyeeDetail")}
               </Typography>
             </Stack>
           ) : (
             <Box component="form" onSubmit={gererDemandeReinitialisation} noValidate>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5, fontSize: 13 }}>
-                Indiquez l&apos;email de votre compte pour recevoir un lien de
-                réinitialisation.
+                {t("login.resetIntro")}
               </Typography>
               <TextField
-                placeholder="Adresse email"
+                placeholder={t("login.emailPlaceholder")}
                 type="email"
                 size="small"
                 fullWidth
@@ -642,7 +697,7 @@ export default function LoginPage() {
                 {envoiReinitialisation && (
                   <CircularProgress size={16} color="inherit" sx={{ mr: 1 }} />
                 )}
-                {envoiReinitialisation ? "Envoi…" : "Envoyer les instructions"}
+                {envoiReinitialisation ? t("login.envoiEnCours") : t("login.envoyer")}
               </Button>
             </Box>
           )}
@@ -655,7 +710,7 @@ export default function LoginPage() {
             size="small"
             sx={{ textTransform: "none", borderRadius: 1.5 }}
           >
-            {reinitialisationEnvoyee ? "Retour à la connexion" : "Annuler"}
+            {reinitialisationEnvoyee ? t("login.retourConnexion") : t("commun.annuler")}
           </Button>
         </DialogActions>
       </Dialog>
@@ -672,7 +727,7 @@ export default function LoginPage() {
           onClose={() => setMessageDeconnexion(false)}
           sx={{ borderRadius: 2 }}
         >
-          Vous avez été déconnecté avec succès.
+          {t("login.deconnecte")}
         </Alert>
       </Snackbar>
     </Box>

@@ -2,6 +2,8 @@ import { Box, Button, IconButton, MenuItem, Select, Stack, Typography } from "@m
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 
+import { useLangue } from "../../i18n/LangueProvider";
+
 // Fenêtre de pages affichées : au plus 5 numéros avec « … » de part et
 // d'autre, pour ne jamais élargir la barre même avec beaucoup de pages.
 function pagesVisibles(pageActuelle, nombrePages) {
@@ -25,6 +27,7 @@ export default function PaginationBar({
   compte, page, surPage, onPageChange, onSurPageChange,
   surPageOptions = [5, 10, 15, 20, 25],
 }) {
+  const { t } = useLangue();
   const nombrePages = Math.max(1, Math.ceil(compte / surPage));
   const debut = compte === 0 ? 0 : page * surPage + 1;
   const fin = Math.min((page + 1) * surPage, compte);
@@ -74,7 +77,7 @@ export default function PaginationBar({
             zIndex: 1,
           }}
         >
-          Entrées par page
+          {t("pagination.entreesParPage")}
         </Typography>
       </Box>
 
@@ -127,7 +130,7 @@ export default function PaginationBar({
       </Stack>
 
       <Typography variant="body2" color="text.secondary" sx={{ fontSize: 12.5 }}>
-        Affichage des résultats {debut} à {fin} sur {compte}
+        {t("pagination.affichage", { debut, fin, compte })}
       </Typography>
     </Box>
   );

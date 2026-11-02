@@ -89,6 +89,26 @@ class ProduitSerializer(serializers.ModelSerializer):
             "composants", "nombre_composants",
         ]
 
+    def validate(self, attrs):
+        """
+        RG36 : la fourchette marge_min / marge_max est la seule source de
+        vérité du contrôle du prix de revient (qualification SOUS_MARGE,
+        DANS_LA_NORME, SUR_MARGE). `Produit.clean()` porte la même règle mais
+        DRF n'appelle pas full_clean() : sans ce contrôle, une correction de
+        produit via l'API pourrait inverser la fourchette et fausser tous les
+        contrôles déjà calculés.
+        """
+        marge_min = attrs.get("marge_min", getattr(self.instance, "marge_min", None))
+        marge_max = attrs.get("marge_max", getattr(self.instance, "marge_max", None))
+        if marge_min is not None and marge_max is not None and marge_min > marge_max:
+            raise serializers.ValidationError({
+                "marge_max": (
+                    "La marge maximale doit être supérieure ou égale à la "
+                    "marge minimale (RG36)."
+                )
+            })
+        return attrs
+
 
 class ProduitEstimationInputSerializer(serializers.Serializer):
     """Entrée pour le calcul du prix de revient catalogue (RG27)."""

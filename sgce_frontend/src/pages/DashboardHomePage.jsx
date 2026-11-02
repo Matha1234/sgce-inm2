@@ -16,14 +16,15 @@ import { alpha } from "@mui/material/styles";
 import { useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import {
-  listerCommandes, listerDossiers, listerArticles, listerAteliers
+  listerCommandes, listerDossiers, listerArticles, listerAteliers,
 } from "../api/commandesApi";
 import { recupererTableauBordRentabilite } from "../api/controleApi";
 import { listerComposantsAReviser } from "../api/catalogueApi";
+import { useLangue } from "../i18n/LangueProvider";
 import {
   COULEURS_STATUT_COMMANDE,
   LIBELLES_STATUT_COMMANDE,
-  LIBELLES_STATUT_PRODUCTION
+  LIBELLES_STATUT_PRODUCTION,
 } from "../constants/roles";
 import BoutonExport from "../components/common/BoutonExport";
 import {
@@ -31,20 +32,12 @@ import {
   CarteComparaisonBarres,
   CarteProgressionListe,
   CarteTendance,
-  CarteEscalier
+  CarteEscalier,
 } from "../components/common/CartesTableauBord";
 
-/* -------------------------------------------------------------------------- */
-/* Style commun des cadres                                                    */
-/* -------------------------------------------------------------------------- */
 const fadeUp = keyframes`
   from { opacity: 0; transform: translateY(10px); }
   to   { opacity: 1; transform: translateY(0); }
-`;
-
-const softPulse = keyframes`
-  0%, 100% { box-shadow: 0 1px 4px rgba(15,35,60,.06); }
-  50%      { box-shadow: 0 2px 10px rgba(21,101,192,.12); }
 `;
 
 const CARD_BASE = {
@@ -60,12 +53,27 @@ const CARD_BASE = {
 
 const HEX = {
   default: "#9e9e9e", info: "#0288d1", primary: "#1565c0",
-  warning: "#ed6c02", success: "#2e7d32", error: "#d32f2f"
+  warning: "#ed6c02", success: "#2e7d32", error: "#d32f2f",
 };
 const PROD = { CREE: "#9e9e9e", EN_COURS: "#ed6c02", TERMINE: "#2e7d32" };
 const MARGE = { SOUS_MARGE: "#d32f2f", DANS_LA_NORME: "#2e7d32", SUR_MARGE: "#ed6c02" };
-const MOIS = ["janv.","fevr.","mars","avr.","mai","juin","juil.","aout","sept.","oct.","nov.","dec."];
-const normaliser = d => Array.isArray(d) ? d : d?.results || [];
+const CLES_MOIS = [
+  "jan", "fev", "mar", "avr", "mai", "juin",
+  "juil", "aout", "sept", "oct", "nov", "dec",
+];
+const normaliser = (d) => (Array.isArray(d) ? d : d?.results || []);
+
+function disponibleArticle(a) {
+  if (a.quantite_disponible != null && a.quantite_disponible !== "") {
+    return Number(a.quantite_disponible);
+  }
+  return Number(a.quantite_stock || 0) - Number(a.quantite_reservee || 0);
+}
+
+function estEnAlerte(a) {
+  if (typeof a.est_en_alerte === "boolean") return a.est_en_alerte;
+  return disponibleArticle(a) <= Number(a.seuil_securite || 0);
+}
 
 function CarteIndicateur({ titre, valeur, sousTitre, couleur, icone, onClick }) {
   return (
@@ -82,12 +90,8 @@ function CarteIndicateur({ titre, valeur, sousTitre, couleur, icone, onClick }) 
         "&::before": {
           content: '""',
           position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 3,
-          bgcolor: couleur,
-          opacity: 0.9,
+          top: 0, left: 0, right: 0, height: 3,
+          bgcolor: couleur, opacity: 0.9,
         },
         "&:hover": onClick ? {
           transform: "translateY(-3px)",
@@ -98,72 +102,33 @@ function CarteIndicateur({ titre, valeur, sousTitre, couleur, icone, onClick }) 
     >
       <CardContent
         sx={{
-          p: 1.15,
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          textAlign: "center",
-          width: "100%",
-          boxSizing: "border-box",
-          "&:last-child": { pb: 1.15 },
+          p: 1.15, flex: 1, display: "flex", flexDirection: "column",
+          alignItems: "center", justifyContent: "center", textAlign: "center",
+          width: "100%", boxSizing: "border-box", "&:last-child": { pb: 1.15 },
         }}
       >
         <Box sx={{
-          width: 36,
-          height: 36,
-          borderRadius: 1.5,
-          display: "grid",
-          placeItems: "center",
-          bgcolor: alpha(couleur, 0.12),
-          color: couleur,
-          mb: 0.55,
+          width: 36, height: 36, borderRadius: 1.5, display: "grid", placeItems: "center",
+          bgcolor: alpha(couleur, 0.12), color: couleur, mb: 0.55,
           transition: "transform .2s ease",
           ".MuiCard-root:hover &": { transform: "scale(1.08)" },
           "& .MuiSvgIcon-root": { fontSize: 18 },
         }}>
           {icone}
         </Box>
-
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{
-            fontWeight: 700,
-            textTransform: "uppercase",
-            letterSpacing: 0.4,
-            fontSize: 11,
-            width: "100%",
-            textAlign: "center",
-          }}
-        >
+        <Typography variant="caption" color="text.secondary" sx={{
+          fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4,
+          fontSize: 11, width: "100%", textAlign: "center",
+        }}>
           {titre}
         </Typography>
-
-        <Typography
-          sx={{
-            fontSize: 26,
-            lineHeight: 1.1,
-            fontWeight: 800,
-            color: couleur,
-            width: "100%",
-            textAlign: "center",
-            my: 0.25,
-          }}
-        >
+        <Typography sx={{
+          fontSize: 26, lineHeight: 1.1, fontWeight: 800, color: couleur,
+          width: "100%", textAlign: "center", my: 0.25,
+        }}>
           {valeur}
         </Typography>
-
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{
-            fontSize: 11.5,
-            width: "100%",
-            textAlign: "center",
-          }}
-        >
+        <Typography variant="caption" color="text.secondary" sx={{ fontSize: 11.5, width: "100%", textAlign: "center" }}>
           {sousTitre}
         </Typography>
       </CardContent>
@@ -175,11 +140,8 @@ function Panneau({ titre, sousTitre, children, action }) {
   return (
     <Card sx={{ ...CARD_BASE, minHeight: 220, display: "flex", flexDirection: "column" }}>
       <Box sx={{
-        px: 1.75, py: 1.15,
-        bgcolor: "action.hover",
-        borderBottom: "1px solid",
-        borderColor: "divider",
-        flexShrink: 0
+        px: 1.75, py: 1.15, bgcolor: "action.hover",
+        borderBottom: "1px solid", borderColor: "divider", flexShrink: 0,
       }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1.25}>
           <Box sx={{ minWidth: 0 }}>
@@ -195,22 +157,11 @@ function Panneau({ titre, sousTitre, children, action }) {
           {action}
         </Stack>
       </Box>
-
-      {/* Contenu centré au milieu du cadre */}
-      <Box
-        sx={{
-          p: 1.35,
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          overflow: "visible",
-          bgcolor: "background.paper"
-        }}
-      >
-        <Box sx={{ width: "100%" }}>
-          {children}
-        </Box>
+      <Box sx={{
+        p: 1.35, flex: 1, display: "flex", alignItems: "center",
+        justifyContent: "center", overflow: "visible", bgcolor: "background.paper",
+      }}>
+        <Box sx={{ width: "100%" }}>{children}</Box>
       </Box>
     </Card>
   );
@@ -237,8 +188,9 @@ function Col({ size, minHeight, children }) {
 }
 
 export default function DashboardHomePage() {
-  const { utilisateur } = useSelector(s => s.auth);
-  const mode = useSelector(s => s.theme.mode);
+  const { t, locale } = useLangue();
+  const { utilisateur } = useSelector((s) => s.auth);
+  const mode = useSelector((s) => s.theme.mode);
   const role = utilisateur?.role;
   const navigate = useNavigate();
   const [chargement, setChargement] = useState(true);
@@ -257,7 +209,7 @@ export default function DashboardHomePage() {
   const peutProduction = role === "ADMIN" || role === "CHEF_ATELIER" || role === "AGENT_SDO";
   const peutStock = role === "ADMIN" || role === "MAGASINIER";
   const peutRentabilite = role === "ADMIN" || role === "AGENT_SDO";
-  const peutTableauBordAdmin = role === "ADMIN";
+  const peutCatalogue = role === "ADMIN";
 
   const charger = useCallback(async (refresh = false) => {
     if (!role) return;
@@ -265,45 +217,50 @@ export default function DashboardHomePage() {
     setErreur("");
     try {
       const taches = [];
-      if (peutCommandes)
-        taches.push(listerCommandes().then(d => setCommandes(normaliser(d))));
-      if (peutProduction) {
-        taches.push(listerDossiers().then(d => setDossiers(normaliser(d))));
-        taches.push(listerAteliers().then(d => setAteliers(normaliser(d))));
+      if (peutCommandes) {
+        taches.push(listerCommandes().then((d) => setCommandes(normaliser(d))));
       }
-      if (peutStock)
-        taches.push(listerArticles().then(d => setArticles(normaliser(d))));
-      if (peutTableauBordAdmin) {
-        taches.push(recupererTableauBordRentabilite().then(setRentabilite));
-        taches.push(listerComposantsAReviser().then(setComposantsAReviser));
+      if (peutProduction) {
+        taches.push(listerDossiers().then((d) => setDossiers(normaliser(d))));
+        taches.push(listerAteliers().then((d) => setAteliers(normaliser(d))));
+      }
+      if (peutStock) {
+        taches.push(listerArticles().then((d) => setArticles(normaliser(d))));
+      }
+      // Rentabilité : Admin + Agent SDO (pas seulement Admin)
+      if (peutRentabilite) {
+        taches.push(recupererTableauBordRentabilite().then(setRentabilite).catch(() => setRentabilite(null)));
+      }
+      if (peutCatalogue) {
+        taches.push(listerComposantsAReviser().then(setComposantsAReviser).catch(() => setComposantsAReviser([])));
       }
       await Promise.all(taches);
       setDerniereMiseAJour(new Date());
     } catch {
-      setErreur("Impossible de charger les données du tableau de bord.");
+      setErreur(t("dashboard.chargementErreur"));
     } finally {
       setChargement(false);
       setActualisation(false);
     }
-  }, [role, peutCommandes, peutProduction, peutStock, peutTableauBordAdmin]);
+  }, [role, peutCommandes, peutProduction, peutStock, peutRentabilite, peutCatalogue]);
 
   useEffect(() => { charger(); }, [charger]);
 
   const commandesParStatut = useMemo(() =>
-    Object.entries(LIBELLES_STATUT_COMMANDE).map(([code, statut]) => ({
-      code, statut, nombre: commandes.filter(c => c.statut === code).length
-    })), [commandes]);
+    Object.keys(LIBELLES_STATUT_COMMANDE).map((code) => ({
+      code, statut: t(`statutsCommande.${code}`), nombre: commandes.filter((c) => c.statut === code).length,
+    })), [commandes, t]);
 
   const statutCommandeSegments = useMemo(() =>
-    commandesParStatut.filter(x => x.nombre > 0).map(x => ({
+    commandesParStatut.filter((x) => x.nombre > 0).map((x) => ({
       label: x.statut,
       value: x.nombre,
-      couleur: HEX[COULEURS_STATUT_COMMANDE[x.code]] || HEX.primary
+      couleur: HEX[COULEURS_STATUT_COMMANDE[x.code]] || HEX.primary,
     })), [commandesParStatut]);
 
   const tendanceCommandes = useMemo(() => {
     const map = new Map();
-    commandes.forEach(c => {
+    commandes.forEach((c) => {
       if (!c.date_commande) return;
       const d = new Date(c.date_commande);
       const key = `${d.getFullYear()}-${d.getMonth()}`;
@@ -313,103 +270,107 @@ export default function DashboardHomePage() {
     return Array.from({ length: 6 }, (_, n) => {
       const d = new Date(now.getFullYear(), now.getMonth() - 5 + n, 1);
       return {
-        periode: MOIS[d.getMonth()],
-        nombre: map.get(`${d.getFullYear()}-${d.getMonth()}`) || 0
+        periode: t(`dashboard.mois.${CLES_MOIS[d.getMonth()]}`),
+        nombre: map.get(`${d.getFullYear()}-${d.getMonth()}`) || 0,
       };
     });
-  }, [commandes]);
+  }, [commandes, t]);
 
-  const articlesEnAlerte = articles.filter(a =>
-    a.est_en_alerte ?? (Number(a.quantite_stock) <= Number(a.seuil_securite))
+  // Alerte basée sur le DISPONIBLE (stock − réservé), cohérent RG11
+  const articlesEnAlerte = useMemo(
+    () => articles.filter((a) => estEnAlerte(a)),
+    [articles]
   );
 
   const articlesProgression = useMemo(() =>
     articles
-      .filter(a => Number(a.seuil_securite) > 0)
-      .map(a => {
-        const ratio = Math.round(Number(a.quantite_stock) / Number(a.seuil_securite) * 100);
+      .filter((a) => Number(a.seuil_securite) > 0)
+      .map((a) => {
+        const dispo = disponibleArticle(a);
+        const ratio = Math.round((dispo / Number(a.seuil_securite)) * 100);
         return {
           label: a.designation,
-          pourcentage: Math.min(150, ratio),
-          couleur: ratio <= 100 ? HEX.error : ratio <= 150 ? HEX.warning : HEX.success
+          pourcentage: Math.min(150, Math.max(0, ratio)),
+          couleur: ratio <= 100 ? HEX.error : ratio <= 150 ? HEX.warning : HEX.success,
         };
       })
       .sort((a, b) => a.pourcentage - b.pourcentage)
       .slice(0, 5), [articles]);
 
-  const dossiersEnCours = dossiers.filter(d => d.statut_production === "EN_COURS");
-  const devisEnCours = commandes.filter(c => c.statut === "DEVIS").length;
-  const commandesValidees = commandes.filter(c => c.statut === "VALIDEE").length;
+  const dossiersEnCours = dossiers.filter((d) => d.statut_production === "EN_COURS");
+  const devisEnCours = commandes.filter((c) => c.statut === "DEVIS").length;
+  const commandesValidees = commandes.filter((c) => c.statut === "VALIDEE").length;
 
   const statutProductionSegments = useMemo(() =>
-    Object.entries(LIBELLES_STATUT_PRODUCTION)
-      .map(([code, label]) => ({
-        label,
-        value: dossiers.filter(d => d.statut_production === code).length,
-        couleur: PROD[code]
+    Object.keys(LIBELLES_STATUT_PRODUCTION)
+      .map((code) => ({
+        label: t(`statutsProduction.${code}`),
+        value: dossiers.filter((d) => d.statut_production === code).length,
+        couleur: PROD[code],
       }))
-      .filter(x => x.value > 0), [dossiers]);
+      .filter((x) => x.value > 0), [dossiers, t]);
 
   const chargeParAtelier = useMemo(() => {
     const map = {};
-    ateliers.forEach(a => {
+    const nonAffecte = t("dashboard.nonAffecte");
+    ateliers.forEach((a) => {
       map[a.nom] = {
         atelier: a.nom, enCours: 0, total: 0,
-        chefAtelierNom: a.chef_atelier_nom, capacite: a.capacite
+        chefAtelierNom: a.chef_atelier_nom, capacite: a.capacite,
       };
     });
-    dossiers.forEach(d => {
-      const nom = d.atelier_nom || "Non affecté";
+    dossiers.forEach((d) => {
+      const nom = d.atelier_nom || nonAffecte;
       map[nom] ||= { atelier: nom, enCours: 0, total: 0 };
       map[nom].total++;
       if (d.statut_production === "EN_COURS") map[nom].enCours++;
     });
     return Object.values(map);
-  }, [dossiers, ateliers]);
+  }, [dossiers, ateliers, t]);
 
   const ateliersComparaison = useMemo(() =>
-  chargeParAtelier.map(a => ({
-    label: a.atelier,
-    chef: a.chefAtelierNom || null,
-    valeurs: [
-      {
-        label: "En cours",
-        pourcentage: a.total ? Math.round((a.enCours / a.total) * 100) : 0,
-        couleur: "#1565c0",
-        detail: `${a.enCours} / ${a.total} dossiers`
-      },
-      ...(a.capacite
-        ? [{
-            label: "Capacité",
-            pourcentage: Math.min(100, Math.round((a.total / a.capacite) * 100)),
-            couleur: "#6a1b9a",
-            detail: `${a.total} / ${a.capacite} (capacité)`
-          }]
-        : [])
-    ]
-  })), [chargeParAtelier]);
+    chargeParAtelier.map((a) => ({
+      label: a.atelier,
+      chef: a.chefAtelierNom || null,
+      valeurs: [
+        {
+          label: t("dashboard.atelier.enCours"),
+          pourcentage: a.total ? Math.round((a.enCours / a.total) * 100) : 0,
+          couleur: "#1565c0",
+          detail: `${a.enCours} / ${a.total} ${t("dashboard.atelier.dossiers")}`,
+        },
+        ...(a.capacite
+          ? [{
+              label: t("dashboard.atelier.capacite"),
+              pourcentage: Math.min(100, Math.round((a.total / a.capacite) * 100)),
+              couleur: "#6a1b9a",
+              detail: `${a.total} / ${a.capacite} (${t("dashboard.atelier.capaciteDetail")})`,
+            }]
+          : []),
+      ],
+    })), [chargeParAtelier, t]);
 
   const rentabiliteSegments = useMemo(() =>
     rentabilite ? [
-      ["SOUS_MARGE", "Sous-marge", rentabilite.nombre_sous_marge],
-      ["DANS_LA_NORME", "Dans la norme", rentabilite.nombre_dans_la_norme],
-      ["SUR_MARGE", "Sur-marge", rentabilite.nombre_sur_marge]
-    ].filter(x => x[2] > 0).map(([code, label, value]) => ({
-      label, value, couleur: MARGE[code]
+      ["SOUS_MARGE", t("resultatsControle.SOUS_MARGE"), rentabilite.nombre_sous_marge],
+      ["DANS_LA_NORME", t("resultatsControle.DANS_LA_NORME"), rentabilite.nombre_dans_la_norme],
+      ["SUR_MARGE", t("resultatsControle.SUR_MARGE"), rentabilite.nombre_sur_marge],
+    ].filter((x) => x[2] > 0).map(([code, label, value]) => ({
+      label, value, couleur: MARGE[code],
     })) : [], [rentabilite]);
 
   const composantsEscalier = useMemo(() =>
     [...composantsAReviser]
       .sort((a, b) => a.nombre_ecarts_significatifs - b.nombre_ecarts_significatifs)
-      .map(c => ({
+      .map((c) => ({
         label: c.composant,
         valeur: c.nombre_ecarts_significatifs,
-        couleur: HEX.warning
+        couleur: HEX.warning,
       })), [composantsAReviser]);
 
   const palette = {
     primary: HEX.primary, info: HEX.info, success: HEX.success,
-    warning: HEX.warning, error: HEX.error, violet: "#6a1b9a"
+    warning: HEX.warning, error: HEX.error, violet: "#6a1b9a",
   };
 
   const indicateur = (titre, valeur, sousTitre, couleur, icone, onClick) => (
@@ -420,17 +381,18 @@ export default function DashboardHomePage() {
   );
 
   const ongletsDisponibles = [
-    ["synthese", "Synthèse", <DashboardIcon fontSize="small" />, true],
-    ["commandes", "Commandes", <AssignmentIcon fontSize="small" />, peutCommandes],
-    ["production", "Production", <PrecisionManufacturingIcon fontSize="small" />, peutProduction],
-    ["stock", "Stock", <Inventory2Icon fontSize="small" />, peutStock],
-    ["rentabilite", "Rentabilité", <AssessmentIcon fontSize="small" />, peutRentabilite]
-  ].filter(x => x[3]);
+    ["synthese", t("dashboard.onglets.synthese"), <DashboardIcon fontSize="small" />, true],
+    ["commandes", t("dashboard.onglets.commandes"), <AssignmentIcon fontSize="small" />, peutCommandes],
+    ["production", t("dashboard.onglets.production"), <PrecisionManufacturingIcon fontSize="small" />, peutProduction],
+    ["stock", t("dashboard.onglets.stock"), <Inventory2Icon fontSize="small" />, peutStock],
+    ["rentabilite", t("dashboard.onglets.rentabilite"), <AssessmentIcon fontSize="small" />, peutRentabilite],
+  ].filter((x) => x[3]);
 
   useEffect(() => {
-    if (!ongletsDisponibles.some(x => x[0] === onglet))
+    if (!ongletsDisponibles.some((x) => x[0] === onglet)) {
       setOnglet(ongletsDisponibles[0]?.[0] || "synthese");
-  }, [role]);
+    }
+  }, [role]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const action = (label, path, variant = "outlined") => (
     <Button
@@ -444,32 +406,137 @@ export default function DashboardHomePage() {
     </Button>
   );
 
+  const exporterTableauBord = async () => {
+    const e = await import("../utils/exportateur");
+    const titreDocument = t("dashboard.export.tableauDeBord");
+    const meta = [
+      { libelle: t("dashboard.export.role"), valeur: utilisateur?.role || "—" },
+      { libelle: t("dashboard.export.exporteLe"), valeur: new Date().toLocaleString(locale) },
+      { libelle: t("dashboard.export.commandes"), valeur: String(commandes.length) },
+      { libelle: t("dashboard.export.dossiers"), valeur: String(dossiers.length) },
+      { libelle: t("dashboard.export.articlesEnAlerte"), valeur: String(articlesEnAlerte.length) },
+    ];
+    if (rentabilite) {
+      meta.push({
+        libelle: t("dashboard.export.margeMoyenne"),
+        valeur: `${rentabilite.marge_moyenne_pourcentage}%`,
+      });
+    }
+
+    // Export multi-feuilles Excel si possible, sinon PDF riche
+    const feuilles = [];
+
+    if (peutCommandes && commandesParStatut.length) {
+      feuilles.push({
+        nom: t("dashboard.export.feuilleCommandes"),
+        titre: t("dashboard.export.repartitionCommandesParStatut"),
+        meta: e.metaEdition(commandes.length, titreDocument),
+        colonnes: [
+          e.colonnePerso(t("dashboard.export.statut"), (r) => r.statut),
+          e.colonnePerso(t("dashboard.export.nombre"), (r) => r.nombre, "right"),
+        ],
+        lignes: commandesParStatut,
+      });
+    }
+
+    if (peutProduction && chargeParAtelier.length) {
+      feuilles.push({
+        nom: t("dashboard.export.feuilleProduction"),
+        titre: t("dashboard.export.chargeParAtelier"),
+        meta: e.metaEdition(dossiers.length, titreDocument),
+        colonnes: [
+          e.colonnePerso(t("dashboard.export.atelier"), (r) => r.atelier),
+          e.colonnePerso(t("dashboard.export.enCours"), (r) => r.enCours, "right"),
+          e.colonnePerso(t("dashboard.export.totalDossiers"), (r) => r.total, "right"),
+          e.colonnePerso(t("dashboard.export.capacite"), (r) => r.capacite ?? "—", "right"),
+        ],
+        lignes: chargeParAtelier,
+      });
+    }
+
+    if (peutStock && articles.length) {
+      feuilles.push({
+        nom: t("dashboard.export.feuilleStock"),
+        titre: t("dashboard.export.articlesAlertesSeuil"),
+        meta: e.metaEdition(articles.length, titreDocument),
+        colonnes: [
+          e.colonnePerso(t("dashboard.export.article"), (a) => a.designation),
+          e.colonnePerso(t("dashboard.export.stock"), (a) => Number(a.quantite_stock).toLocaleString(locale), "right"),
+          e.colonnePerso(t("dashboard.export.reserve"), (a) => Number(a.quantite_reservee || 0).toLocaleString(locale), "right"),
+          e.colonnePerso(t("dashboard.export.disponible"), (a) => disponibleArticle(a).toLocaleString(locale), "right"),
+          e.colonnePerso(t("dashboard.export.seuil"), (a) => Number(a.seuil_securite).toLocaleString(locale), "right"),
+          e.colonnePerso(t("dashboard.export.etat"), (a) => (estEnAlerte(a) ? t("dashboard.export.alerte") : t("dashboard.export.normal"))),
+        ],
+        lignes: articles,
+      });
+    }
+
+    if (peutRentabilite && rentabilite) {
+      feuilles.push({
+        nom: t("dashboard.export.feuilleRentabilite"),
+        titre: t("dashboard.export.syntheseRentabilite"),
+        meta: e.metaEdition(rentabilite.nombre_controles || 0, titreDocument),
+        colonnes: [
+          e.colonnePerso(t("dashboard.export.indicateur"), (r) => r.libelle),
+          e.colonnePerso(t("dashboard.export.valeur"), (r) => r.valeur, "right"),
+        ],
+        lignes: [
+          { libelle: t("dashboard.export.margeMoyennePct"), valeur: rentabilite.marge_moyenne_pourcentage },
+          { libelle: t("dashboard.export.controles"), valeur: rentabilite.nombre_controles },
+          { libelle: t("dashboard.export.sousMarge"), valeur: rentabilite.nombre_sous_marge },
+          { libelle: t("dashboard.export.dansLaNorme"), valeur: rentabilite.nombre_dans_la_norme },
+          { libelle: t("dashboard.export.surMarge"), valeur: rentabilite.nombre_sur_marge },
+          { libelle: t("dashboard.export.ecartsSignificatifs"), valeur: rentabilite.nombre_ecarts_significatifs },
+        ],
+      });
+    }
+
+    if (feuilles.length) {
+      await e.exporterExcel({
+        fichier: `${t("dashboard.export.fichier")}_${Date.now()}.xlsx`,
+        feuilles,
+      });
+    } else {
+      await e.exporterPDF({
+        fichier: `${t("dashboard.export.fichier")}_${Date.now()}.pdf`,
+        titre: t("dashboard.export.pdfTitre"),
+        sousTitre: t("dashboard.export.pdfSousTitre"),
+        meta,
+        colonnes: [],
+        lignes: [],
+      });
+    }
+  };
+
   const resumeContenu = (
     <Stack spacing={1.25}>
       <Grid container spacing={1.25} alignItems="stretch">
         {peutCommandes && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
-            {indicateur("Commandes", commandes.length, `${devisEnCours} devis en cours`,
+            {indicateur(t("dashboard.indicateurs.commandes"), commandes.length,
+              t("dashboard.sousTitres.devisEnCours", { n: devisEnCours }),
               palette.primary, <AssignmentIcon fontSize="small" />, () => setOnglet("commandes"))}
           </Col>
         )}
         {peutProduction && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
-            {indicateur("Production", dossiersEnCours.length, `${dossiers.length} dossiers`,
+            {indicateur(t("dashboard.indicateurs.production"), dossiersEnCours.length,
+              t("dashboard.sousTitres.dossiers", { n: dossiers.length }),
               palette.warning, <PrecisionManufacturingIcon fontSize="small" />, () => setOnglet("production"))}
           </Col>
         )}
         {peutStock && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
-            {indicateur("Stock critique", articlesEnAlerte.length, `${articles.length} articles`,
+            {indicateur(t("dashboard.indicateurs.stockCritique"), articlesEnAlerte.length,
+              t("dashboard.sousTitres.articles", { n: articles.length }),
               articlesEnAlerte.length ? palette.error : palette.success,
               <WarningAmberIcon fontSize="small" />, () => setOnglet("stock"))}
           </Col>
         )}
         {peutRentabilite && rentabilite && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
-            {indicateur("Marge moyenne", `${rentabilite.marge_moyenne_pourcentage}%`,
-              `${rentabilite.nombre_controles} contrôles`, palette.primary,
+            {indicateur(t("dashboard.indicateurs.margeMoyenne"), `${rentabilite.marge_moyenne_pourcentage}%`,
+              t("dashboard.sousTitres.controles", { n: rentabilite.nombre_controles }), palette.primary,
               <TrendingUpIcon fontSize="small" />, () => setOnglet("rentabilite"))}
           </Col>
         )}
@@ -478,13 +545,13 @@ export default function DashboardHomePage() {
       <Grid container spacing={1.25} alignItems="stretch">
         {peutCommandes && (
           <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
-            {panneau("Répartition", "Statut des commandes",
-              <CarteDonutLegende titre="Commandes par statut" segments={statutCommandeSegments} />)}
+            {panneau(t("dashboard.panneaux.repartition"), t("dashboard.panneaux.statutCommandes"),
+              <CarteDonutLegende titre={t("dashboard.donutTitres.commandesParStatut")} segments={statutCommandeSegments} />)}
           </Col>
         )}
         {peutCommandes && (
           <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
-            {panneau("Activité commerciale", "Commandes créées sur les 6 derniers mois",
+            {panneau(t("dashboard.panneaux.activiteCommerciale"), t("dashboard.panneaux.commandesSixMois"),
               <Box sx={{ width: "100%", minHeight: 250 }}>
                 <CarteTendance titre="" data={tendanceCommandes} mode={mode} />
               </Box>)}
@@ -492,28 +559,28 @@ export default function DashboardHomePage() {
         )}
         {!peutCommandes && peutProduction && (
           <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
-            {panneau("État de la production", "Répartition des dossiers",
-              <CarteDonutLegende titre="Dossiers par statut" segments={statutProductionSegments} />)}
+            {panneau(t("dashboard.panneaux.etatProduction"), t("dashboard.panneaux.repartitionDossiers"),
+              <CarteDonutLegende titre={t("dashboard.donutTitres.dossiersParStatut")} segments={statutProductionSegments} />)}
           </Col>
         )}
         <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
-          {panneau("Accès rapides", "Navigation opérationnelle",
+          {panneau(t("dashboard.panneaux.accesRapides"), t("dashboard.panneaux.navigationOperationnelle"),
             <Stack spacing={1.25} sx={{ width: "100%" }}>
-              {peutCommandes && action("Gérer les commandes", "/commandes", "contained")}
-              {peutProduction && action("Suivre la production", "/dossiers")}
-              {peutStock && action("Contrôler le stock", "/stock")}
-              {peutRentabilite && action("Analyser la rentabilité", "/rentabilite")}
+              {peutCommandes && action(t("dashboard.acces.gererCommandes"), "/commandes", "contained")}
+              {peutProduction && action(t("dashboard.acces.suivreProduction"), "/dossiers")}
+              {peutStock && action(t("dashboard.acces.controlerStock"), "/stock")}
+              {peutRentabilite && action(t("dashboard.acces.analyserRentabilite"), "/rentabilite")}
               <Paper variant="outlined" sx={{ mt: 1, p: 1.35, borderRadius: 2, bgcolor: "action.hover", width: "100%" }}>
-                <Typography variant="caption" color="text.secondary">État du système</Typography>
+                <Typography variant="caption" color="text.secondary">{t("dashboard.etatSysteme")}</Typography>
                 <Stack spacing={0.25} sx={{ mt: 0.7 }}>
-                  <MiniStatut label="Commandes" value={peutCommandes ? "Disponible" : "—"} couleur={palette.success} />
-                  <MiniStatut label="Production" value={peutProduction ? "Disponible" : "—"} couleur={palette.success} />
+                  <MiniStatut label={t("dashboard.miniStatut.commandes")} value={peutCommandes ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
+                  <MiniStatut label={t("dashboard.miniStatut.production")} value={peutProduction ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
                   <MiniStatut
-                    label="Stock"
-                    value={peutStock ? (articlesEnAlerte.length ? `${articlesEnAlerte.length} alerte(s)` : "Normal") : "—"}
+                    label={t("dashboard.miniStatut.stock")}
+                    value={peutStock ? (articlesEnAlerte.length ? t("dashboard.miniStatut.alertes", { n: articlesEnAlerte.length }) : t("dashboard.miniStatut.normal")) : "—"}
                     couleur={peutStock && articlesEnAlerte.length ? palette.error : palette.success}
                   />
-                  <MiniStatut label="Rentabilité" value={peutRentabilite ? "Disponible" : "—"} couleur={palette.success} />
+                  <MiniStatut label={t("dashboard.miniStatut.rentabilite")} value={peutRentabilite ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
                 </Stack>
               </Paper>
             </Stack>)}
@@ -526,25 +593,28 @@ export default function DashboardHomePage() {
     <Stack spacing={1.25}>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Commandes", commandes.length, "commandes enregistrées",
+          {indicateur(t("dashboard.indicateurs.commandes"), commandes.length,
+            t("dashboard.sousTitres.commandesEnregistrees"),
             palette.primary, <AssignmentIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Devis en cours", devisEnCours, `sur ${commandes.length} commandes`,
+          {indicateur(t("dashboard.indicateurs.devisEnCours"), devisEnCours,
+            t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
             palette.warning, <AssignmentIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, md: 4 }} minHeight={150}>
-          {indicateur("Commandes validées", commandesValidees, `sur ${commandes.length} commandes`,
+          {indicateur(t("dashboard.indicateurs.commandesValidees"), commandesValidees,
+            t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
             palette.success, <AssessmentIcon fontSize="small" />)}
         </Col>
       </Grid>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau("Commandes par statut", "Répartition actuelle",
-            <CarteDonutLegende titre="Statuts" segments={statutCommandeSegments} />)}
+          {panneau(t("dashboard.panneaux.commandesParStatut"), t("dashboard.panneaux.repartitionActuelle"),
+            <CarteDonutLegende titre={t("dashboard.donutTitres.statuts")} segments={statutCommandeSegments} />)}
         </Col>
         <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau("Tendance des commandes", "Évolution sur les 6 derniers mois",
+          {panneau(t("dashboard.panneaux.tendanceCommandes"), t("dashboard.panneaux.evolutionSixMois"),
             <CarteTendance titre="" data={tendanceCommandes} mode={mode} />)}
         </Col>
       </Grid>
@@ -555,35 +625,38 @@ export default function DashboardHomePage() {
     <Stack spacing={1.25}>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("En production", dossiersEnCours.length, `sur ${dossiers.length} dossiers`,
+          {indicateur(t("dashboard.indicateurs.enProduction"), dossiersEnCours.length,
+            t("dashboard.sousTitres.surDossiers", { n: dossiers.length }),
             palette.warning, <PrecisionManufacturingIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Dossiers totaux", dossiers.length, "dossiers enregistrés",
+          {indicateur(t("dashboard.indicateurs.dossiersTotaux"), dossiers.length,
+            t("dashboard.sousTitres.dossiersEnregistrees"),
             palette.primary, <AssignmentIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
-          {indicateur("Ateliers", ateliers.length, "ateliers suivis",
+          {indicateur(t("dashboard.indicateurs.ateliers"), ateliers.length,
+            t("dashboard.sousTitres.ateliersSuivis"),
             palette.violet, <PrecisionManufacturingIcon fontSize="small" />)}
         </Col>
       </Grid>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau("Statuts", "Dossiers de fabrication",
-            <CarteDonutLegende titre="Dossiers par statut" segments={statutProductionSegments} />)}
+          {panneau(t("dashboard.panneaux.statuts"), t("dashboard.panneaux.dossiersFabrication"),
+            <CarteDonutLegende titre={t("dashboard.donutTitres.dossiersParStatut")} segments={statutProductionSegments} />)}
         </Col>
         <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau("Charge par atelier", "En cours vs capacité",
+          {panneau(t("dashboard.panneaux.chargeAtelier"), t("dashboard.panneaux.enCoursVsCapacite"),
             <CarteComparaisonBarres titre="" groupes={ateliersComparaison} />)}
         </Col>
         <Col size={{ xs: 12 }} minHeight={180}>
-          {panneau("Pilotage", "Accès direct",
+          {panneau(t("dashboard.panneaux.pilotage"), t("dashboard.panneaux.accesDirect"),
             <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
-                Suivez les dossiers affectés à votre atelier et faites évoluer chaque étape.
+                {t("dashboard.textes.suivezDossiers")}
               </Typography>
               <Button variant="contained" endIcon={<ArrowForwardIcon />} onClick={() => navigate("/dossiers")} sx={{ borderRadius: 2 }}>
-                Ouvrir la production
+                {t("dashboard.acces.ouvrirProduction")}
               </Button>
             </Stack>)}
         </Col>
@@ -595,31 +668,33 @@ export default function DashboardHomePage() {
     <Stack spacing={1.25}>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Articles en alerte", articlesEnAlerte.length, `sur ${articles.length} articles`,
+          {indicateur(t("dashboard.indicateurs.articlesEnAlerte"), articlesEnAlerte.length,
+            t("dashboard.sousTitres.articles", { n: articles.length }),
             articlesEnAlerte.length ? palette.error : palette.success,
             <WarningAmberIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Articles suivis", articles.length, "articles en stock",
+          {indicateur(t("dashboard.indicateurs.articlesSuivis"), articles.length,
+            t("dashboard.sousTitres.articlesEnStock"),
             palette.primary, <Inventory2Icon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
-          {indicateur("Au-dessus du seuil", Math.max(0, articles.length - articlesEnAlerte.length),
-            "niveau de stock normal", palette.success, <AssessmentIcon fontSize="small" />)}
+          {indicateur(t("dashboard.indicateurs.auDessusSeuil"), Math.max(0, articles.length - articlesEnAlerte.length),
+            t("dashboard.sousTitres.niveauStockNormal"), palette.success, <AssessmentIcon fontSize="small" />)}
         </Col>
       </Grid>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau("Niveaux de stock", "Articles les plus critiques",
+          {panneau(t("dashboard.panneaux.niveauxStock"), t("dashboard.panneaux.articlesCritiques"),
             <CarteProgressionListe titre="" lignes={articlesProgression} />)}
         </Col>
         <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau("Alerte opérationnelle", "Décision rapide",
+          {panneau(t("dashboard.panneaux.alerteOperationnelle"), t("dashboard.panneaux.decisionRapide"),
             <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
               <Typography variant="body2" sx={{ fontSize: 13 }}>
                 {articlesEnAlerte.length
-                  ? `${articlesEnAlerte.length} article(s) nécessitent une vérification ou un réapprovisionnement.`
-                  : "Aucune alerte de stock actuellement."}
+                  ? t("dashboard.textes.alerteStock", { n: articlesEnAlerte.length })
+                  : t("dashboard.textes.aucuneAlerteStock")}
               </Typography>
               <Button
                 variant={articlesEnAlerte.length ? "contained" : "outlined"}
@@ -627,7 +702,7 @@ export default function DashboardHomePage() {
                 onClick={() => navigate("/stock")}
                 sx={{ borderRadius: 2 }}
               >
-                Ouvrir le stock
+                {t("dashboard.acces.ouvrirStock")}
               </Button>
             </Stack>)}
         </Col>
@@ -639,45 +714,47 @@ export default function DashboardHomePage() {
     <Stack spacing={1.25}>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Marge moyenne",
+          {indicateur(t("dashboard.indicateurs.margeMoyenne"),
             `${rentabilite?.marge_moyenne_pourcentage ?? 0}%`,
-            `${rentabilite?.nombre_controles ?? 0} contrôles`,
+            t("dashboard.sousTitres.controles", { n: rentabilite?.nombre_controles ?? 0 }),
             palette.primary, <TrendingUpIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur("Écarts significatifs",
+          {indicateur(t("dashboard.indicateurs.ecartsSignificatifs"),
             rentabilite?.nombre_ecarts_significatifs ?? 0,
-            `sur ${rentabilite?.nombre_controles ?? 0} fiches`,
+            t("dashboard.sousTitres.surFiches", { n: rentabilite?.nombre_controles ?? 0 }),
             rentabilite?.nombre_ecarts_significatifs ? palette.error : palette.success,
             <WarningAmberIcon fontSize="small" />)}
         </Col>
         <Col size={{ xs: 12, md: 4 }} minHeight={150}>
-          {indicateur("Contrôles réalisés", rentabilite?.nombre_controles ?? 0,
-            "fiches analysées", palette.violet, <AssessmentIcon fontSize="small" />)}
+          {indicateur(t("dashboard.indicateurs.controlesRealises"), rentabilite?.nombre_controles ?? 0,
+            t("dashboard.sousTitres.fichesAnalysees"), palette.violet, <AssessmentIcon fontSize="small" />)}
         </Col>
       </Grid>
       <Grid container spacing={1.25} alignItems="stretch">
         <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau("Résultats de contrôle", "Répartition des marges",
-            <CarteDonutLegende titre="Résultats" segments={rentabiliteSegments} />)}
+          {panneau(t("dashboard.panneaux.resultatsControle"), t("dashboard.panneaux.repartitionMarges"),
+            <CarteDonutLegende titre={t("dashboard.donutTitres.resultats")} segments={rentabiliteSegments} />)}
         </Col>
         <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau("Composants à réviser", "RG37 · écarts significatifs cumulés",
+          {panneau(t("dashboard.panneaux.composantsReviser"), t("dashboard.panneaux.rg37"),
             <CarteEscalier titre="" sousTitre="" data={composantsEscalier} />)}
         </Col>
         <Col size={{ xs: 12 }} minHeight={180}>
-          {panneau("Pilotage rentabilité", "Actions",
+          {panneau(t("dashboard.panneaux.pilotageRentabilite"), t("dashboard.panneaux.actions"),
             <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
-                Consultez les contrôles et révisez les valeurs standards du catalogue lorsque les écarts sont récurrents.
+                {t("dashboard.textes.consultezControles")}
               </Typography>
               <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2}>
                 <Button variant="contained" endIcon={<ArrowForwardIcon />} onClick={() => navigate("/rentabilite")} sx={{ borderRadius: 2 }}>
-                  Ouvrir la rentabilité
+                  {t("dashboard.acces.ouvrirRentabilite")}
                 </Button>
-                <Button variant="outlined" onClick={() => navigate("/catalogue")} sx={{ borderRadius: 2 }}>
-                  Réviser le catalogue
-                </Button>
+                {peutCatalogue && (
+                  <Button variant="outlined" onClick={() => navigate("/catalogue")} sx={{ borderRadius: 2 }}>
+                    {t("dashboard.acces.reviserCatalogue")}
+                  </Button>
+                )}
               </Stack>
             </Stack>)}
         </Col>
@@ -690,7 +767,7 @@ export default function DashboardHomePage() {
     commandes: commandesVue,
     production: productionVue,
     stock: stockVue,
-    rentabilite: rentabiliteVue
+    rentabilite: rentabiliteVue,
   };
 
   if (chargement) {
@@ -699,7 +776,7 @@ export default function DashboardHomePage() {
         <Stack alignItems="center" spacing={1.25}>
           <CircularProgress size={34} />
           <Typography variant="body2" color="text.secondary">
-            Chargement du tableau de bord…
+            {t("dashboard.chargement")}
           </Typography>
         </Stack>
       </Box>
@@ -708,68 +785,48 @@ export default function DashboardHomePage() {
 
   return (
     <Box sx={{
-      width: "100%",
-      minHeight: "calc(100vh - 112px)",
-      height: "auto",
-      overflow: "visible",
-      pb: 2,
+      width: "100%", minHeight: "calc(100vh - 112px)",
+      height: "auto", overflow: "visible", pb: 2,
     }}>
       <Card sx={{
-        ...CARD_BASE,
-        borderRadius: 1.75,
-        mb: 1.15,
+        ...CARD_BASE, borderRadius: 1.75, mb: 1.15,
         boxShadow: "0 1px 5px rgba(15,35,60,.06)",
         animation: `${fadeUp} 0.35s ease-out both`,
       }}>
         <CardContent sx={{ p: "10px 14px !important", "&:last-child": { pb: "10px !important" } }}>
-          <Box
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              width: "100%",
-              gap: 2
-            }}
-          >
-            {/* Gauche */}
+          <Box sx={{
+            display: "flex", alignItems: "center",
+            justifyContent: "space-between", width: "100%", gap: 2,
+          }}>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1.2, minWidth: 0 }}>
               <Box sx={{
                 width: 38, height: 38, borderRadius: 1.75,
                 display: "grid", placeItems: "center",
                 bgcolor: alpha(palette.primary, 0.12), color: palette.primary,
-                flexShrink: 0,
-                "& .MuiSvgIcon-root": { fontSize: 22 },
+                flexShrink: 0, "& .MuiSvgIcon-root": { fontSize: 22 },
               }}>
                 <DashboardIcon />
               </Box>
               <Box sx={{ minWidth: 0 }}>
                 <Typography sx={{ fontWeight: 800, fontSize: 16, lineHeight: 1.15 }}>
-                  Tableau de bord
-                </Typography>
+                  {t("dashboard.titre")}
+                 </Typography>
                 <Typography sx={{ fontSize: 12, color: "text.secondary" }} noWrap>
-                  Pilotage SGCFC-INM · espace {utilisateur?.role || "utilisateur"}
+                  {t("dashboard.sousTitre", { role: utilisateur?.role || t("dashboard.utilisateur") })}
                 </Typography>
               </Box>
             </Box>
 
-            {/* Droite */}
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                marginLeft: "auto",
-                flexShrink: 0
-              }}
-            >
+            <Box sx={{
+              display: "flex", alignItems: "center", gap: 1,
+              marginLeft: "auto", flexShrink: 0,
+            }}>
               {derniereMiseAJour && (
                 <Typography variant="caption" color="text.disabled" sx={{ whiteSpace: "nowrap" }}>
-                  Mis à jour à {derniereMiseAJour.toLocaleTimeString("fr-FR", {
-                    hour: "2-digit", minute: "2-digit"
-                  })}
+                   {t("dashboard.misAJour", { heure: derniereMiseAJour.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) })}
                 </Typography>
               )}
-              <TooltipMui title="Actualiser les données">
+              <TooltipMui title={t("dashboard.actualiser")}>
                 <span>
                   <IconButton size="small" onClick={() => charger(true)} disabled={actualisation}>
                     {actualisation ? <CircularProgress size={17} /> : <RefreshIcon fontSize="small" />}
@@ -777,30 +834,10 @@ export default function DashboardHomePage() {
                 </span>
               </TooltipMui>
               <BoutonExport
-                libelle="Exporter"
+                libelle={t("dashboard.exporter")}
                 compact
-                surPdf={async () => {
-                  const e = await import("../utils/exportateur");
-                  const meta = [
-                    { libelle: "Rôle", valeur: utilisateur?.role || "—" },
-                    { libelle: "Commandes", valeur: String(commandes.length) },
-                    { libelle: "Dossiers", valeur: String(dossiers.length) },
-                    { libelle: "Articles en alerte", valeur: String(articlesEnAlerte.length) }
-                  ];
-                  if (rentabilite)
-                    meta.push({
-                      libelle: "Marge moyenne",
-                      valeur: `${rentabilite.marge_moyenne_pourcentage}%`
-                    });
-                  await e.exporterPDF({
-                    fichier: `Tableau_de_bord_${Date.now()}.pdf`,
-                    titre: "Tableau de bord SGCFC-INM",
-                    sousTitre: "Rapport de pilotage",
-                    meta,
-                    colonnes: [],
-                    lignes: []
-                  });
-                }}
+                surPdf={exporterTableauBord}
+                surExcel={exporterTableauBord}
               />
             </Box>
           </Box>
@@ -817,14 +854,11 @@ export default function DashboardHomePage() {
             variant="scrollable"
             allowScrollButtonsMobile
             sx={{
-              mt: 0.8,
-              minHeight: 38,
+              mt: 0.8, minHeight: 38,
               "& .MuiTab-root": {
-                minHeight: 38, py: 0.5,
-                textTransform: "none",
-                fontWeight: 700,
-                fontSize: 12.5
-              }
+                minHeight: 38, py: 0.5, textTransform: "none",
+                fontWeight: 700, fontSize: 12.5,
+              },
             }}
           >
             {ongletsDisponibles.map(([id, label, icon]) => (

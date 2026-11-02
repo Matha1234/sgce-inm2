@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route } from "react-router-dom";
 
 import ProtectedRoute from "./routes/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
@@ -6,8 +6,10 @@ import AppLayout from "./layout/AppLayout";
 import LoginPage from "./pages/LoginPage";
 import ReinitialiserMotDePassePage from "./pages/ReinitialiserMotDePassePage";
 import AccesRefusePage from "./pages/AccesRefusePage";
+import PageIntrouvablePage from "./pages/PageIntrouvablePage";
 import DashboardHomePage from "./pages/DashboardHomePage";
 import CommandesListPage from "./pages/CommandesListPage";
+import OrganismesPage from "./pages/OrganismesPage";
 import CommandeCreatePage from "./pages/CommandeCreatePage";
 import CommandeDetailPage from "./pages/CommandeDetailPage";
 import DevisListPage from "./pages/DevisListPage";
@@ -43,6 +45,8 @@ export default function App() {
             <Route path="/commandes/nouvelle" element={<CommandeCreatePage />} />
             <Route path="/commandes/:id" element={<CommandeDetailPage />} />
 
+            <Route path="/clients" element={<OrganismesPage />} />
+
             <Route path="/devis" element={<DevisListPage />} />
             <Route path="/devis/:id" element={<DevisDetailPage />} />
 
@@ -66,15 +70,20 @@ export default function App() {
             <Route path="/rentabilite" element={<ControlesListPage />} />
           </Route>
 
-          {/* Admin uniquement : comptes utilisateurs et catalogue (référentiel). */}
-          <Route element={<ProtectedRoute rolesAutorises={[]} />}>
+          {/* Admin uniquement : comptes utilisateurs et catalogue (référentiel).
+              P2 : la liste était vide (`[]`), ce qui ne restreignait à rien — le
+              rôle Admin passant en dehors du test, seul un profil manquant dans
+              le stockage local ouvrait ces pages aux autres rôles. */}
+          <Route element={<ProtectedRoute rolesAutorises={["ADMIN"]} />}>
             <Route path="/utilisateurs" element={<UtilisateursPage />} />
             <Route path="/catalogue" element={<CataloguePage />} />
           </Route>
         </Route>
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      {/* P2 : une adresse inconnue affiche une page 404 au lieu d'être
+          silencieusement déviée vers le tableau de bord. */}
+      <Route path="*" element={<PageIntrouvablePage />} />
     </Routes>
   );
 }

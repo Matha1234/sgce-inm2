@@ -8,6 +8,7 @@ import store from "./store/store";
 import App from "./App.jsx";
 import { creerTheme } from "./theme.js";
 import { NotifierProvider } from "./components/common/Notifier";
+import { LangueProvider } from "./i18n/LangueProvider";
 import "./index.css";
 
 // Applique le thème clair ou sombre selon le mode stocké dans le store.
@@ -19,11 +20,13 @@ function AppAvecTheme() {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <BrowserRouter>
-        <NotifierProvider>
-          <App />
-        </NotifierProvider>
-      </BrowserRouter>
+      <LangueProvider>
+        <BrowserRouter>
+          <NotifierProvider>
+            <App />
+          </NotifierProvider>
+        </BrowserRouter>
+      </LangueProvider>
     </ThemeProvider>
   );
 }

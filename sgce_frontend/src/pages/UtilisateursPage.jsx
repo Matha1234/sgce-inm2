@@ -28,12 +28,16 @@ import { COULEURS_ROLES, LIBELLES_ROLES } from "../constants/roles";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import AvatarStatut from "../components/common/AvatarStatut";
 import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { VALEUR_VIDE } from "../i18n/formatters";
 import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
 import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import BoutonExport from "../components/common/BoutonExport";
+import { urlMedia } from "../utils/media";
 
 const COMPTE_VIDE = {
   username: "",
@@ -50,9 +54,9 @@ function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees.results || [];
 }
 
-function formaterDateHeure(valeur) {
-  if (!valeur) return "—";
-  return new Date(valeur).toLocaleString("fr-FR", {
+function formaterDateHeure(valeur, locale) {
+  if (!valeur) return VALEUR_VIDE;
+  return new Date(valeur).toLocaleString(locale, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -61,19 +65,9 @@ function formaterDateHeure(valeur) {
   });
 }
 
-function formaterDate(valeur) {
-  if (!valeur) return "—";
-  return new Date(valeur).toLocaleDateString("fr-FR");
-}
-
-/** URL absolue de la photo (chemin relatif /media/…). */
-function urlPhoto(photo) {
-  if (!photo) return undefined;
-  if (typeof photo === "string" && photo.startsWith("http")) return photo;
-  const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api";
-  const origin = apiBase.replace(/\/api\/?$/, "");
-  const chemin = String(photo).startsWith("/") ? photo : `/${photo}`;
-  return `${origin}${chemin}`;
+function formaterDate(valeur, locale) {
+  if (!valeur) return VALEUR_VIDE;
+  return new Date(valeur).toLocaleDateString(locale);
 }
 
 function LigneInfo({ label, valeur }) {
@@ -90,6 +84,7 @@ function LigneInfo({ label, valeur }) {
 }
 
 export default function UtilisateursPage() {
+  const { t, tRef, locale } = useLangue();
   const { utilisateur: utilisateurConnecte } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
 
@@ -119,30 +114,39 @@ export default function UtilisateursPage() {
   const [confirmationSuppression, setConfirmationSuppression] = useState(null);
   const [suppressionEnCours, setSuppressionEnCours] = useState(false);
 
-  const charger = async () => {
-    setChargement(true);
-    setErreur("");
+  const charger = async (silencieux = false) => {
+    if (!silencieux) setChargement(true);
+    if (!silencieux) setErreur("");
     try {
       const data = await listerUtilisateurs();
       setUtilisateurs(normaliser(data));
     } catch {
-      setErreur("Impossible de charger la liste des utilisateurs.");
+      if (!silencieux) setErreur(t("utilisateurs.chargementErreur"));
     } finally {
-      setChargement(false);
+      if (!silencieux) setChargement(false);
     }
   };
 
-  useEffect(() => { charger(); }, []);
+  // Rafraîchit la liste en arrière-plan pour garder l'indicateur « en ligne »
+  // à jour, sans réafficher le chargement ni gêner une édition en cours.
+  useEffect(() => {
+    charger();
+    const intervalle = setInterval(() => {
+      if (!document.hidden) charger(true);
+    }, 60000);
+    return () => clearInterval(intervalle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const utilisateursFiltres = useMemo(() => {
     const q = recherche.trim().toLowerCase();
     if (!q) return utilisateurs;
     return utilisateurs.filter((u) =>
-      [u.username, u.email, u.first_name, u.last_name, u.telephone, LIBELLES_ROLES[u.role]]
+      [u.username, u.email, u.first_name, u.last_name, u.telephone, tRef("roles", u.role, LIBELLES_ROLES)]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q))
     );
-  }, [utilisateurs, recherche]);
+  }, [utilisateurs, recherche, tRef]);
 
   const utilisateursEnrichis = useMemo(
     () => utilisateursFiltres.map((u) => ({
@@ -194,22 +198,22 @@ export default function UtilisateursPage() {
     const { password, password_confirm } = formulaire;
     if (!utilisateurEnEdition) {
       if (!password) {
-        setErreurFormulaire("Le mot de passe est obligatoire.");
+        setErreurFormulaire(t("utilisateurs.motDePasseObligatoire"));
         return false;
       }
       if (password !== password_confirm) {
-        setErreurFormulaire("Les mots de passe ne correspondent pas.");
+        setErreurFormulaire(t("utilisateurs.motsDePasseNonCorrespondants"));
         return false;
       }
       return true;
     }
     if (password || password_confirm) {
       if (!password) {
-        setErreurFormulaire("Saisissez le nouveau mot de passe.");
+        setErreurFormulaire(t("utilisateurs.saisirNouveauMotDePasse"));
         return false;
       }
       if (password !== password_confirm) {
-        setErreurFormulaire("Les mots de passe ne correspondent pas.");
+        setErreurFormulaire(t("utilisateurs.motsDePasseNonCorrespondants"));
         return false;
       }
     }
@@ -240,7 +244,7 @@ export default function UtilisateursPage() {
       setDialogueOuvert(false);
       setFormulaire(COMPTE_VIDE);
       afficherSucces(
-        utilisateurEnEdition ? "Compte modifié avec succès." : "Compte créé avec succès."
+        utilisateurEnEdition ? t("utilisateurs.compteModifie") : t("utilisateurs.compteCree")
       );
       charger();
     } catch (err) {
@@ -249,7 +253,7 @@ export default function UtilisateursPage() {
       setErreurFormulaire(
         Array.isArray(premierMessage)
           ? premierMessage[0]
-          : premierMessage || "Impossible d'enregistrer ce compte."
+          : premierMessage || t("utilisateurs.enregistrementImpossible")
       );
     } finally {
       setEnCours(false);
@@ -262,12 +266,12 @@ export default function UtilisateursPage() {
       await modifierUtilisateur(utilisateur.id, { is_active: !utilisateur.is_active });
       afficherSucces(
         utilisateur.is_active
-          ? `Le compte @${utilisateur.username} a été désactivé.`
-          : `Le compte @${utilisateur.username} a été réactivé.`
+          ? t("utilisateurs.compteDesactive", { username: utilisateur.username })
+          : t("utilisateurs.compteReactive", { username: utilisateur.username })
       );
       charger();
     } catch {
-      setErreur("Impossible de modifier ce compte.");
+      setErreur(t("utilisateurs.modificationImpossible"));
     }
   };
 
@@ -304,11 +308,11 @@ export default function UtilisateursPage() {
     try {
       await modifierUtilisateur(u.id, { role: nouveauRole });
       afficherSucces(
-        `Le rôle de @${u.username} est désormais « ${LIBELLES_ROLES[nouveauRole] || nouveauRole} ».`
+        t("utilisateurs.roleModifie", { username: u.username, role: tRef("roles", nouveauRole, LIBELLES_ROLES) })
       );
       charger();
     } catch {
-      setErreur("Impossible de modifier le rôle de ce compte.");
+      setErreur(t("utilisateurs.modificationRoleImpossible"));
     }
   };
 
@@ -323,13 +327,13 @@ export default function UtilisateursPage() {
     try {
       await supprimerUtilisateur(cible.id);
       setConfirmationSuppression(null);
-      afficherSucces(`Le compte @${cible.username} a été supprimé avec succès.`);
+      afficherSucces(t("utilisateurs.compteSupprime", { username: cible.username }));
       charger();
     } catch (err) {
       const msg =
         err.response?.data?.detail
         || (typeof err.response?.data === "string" ? err.response.data : null)
-        || "Impossible de supprimer ce compte.";
+        || t("utilisateurs.suppressionImpossible");
       setErreur(msg);
       setConfirmationSuppression(null);
     } finally {
@@ -340,24 +344,24 @@ export default function UtilisateursPage() {
   const estCompteConnecte = (u) => u?.id === utilisateurConnecte?.id;
 
   const colonnesExport = (e) => [
-    e.colonnePerso("Nom", (u) => u.last_name || "—", "center"),
-    e.colonnePerso("Prénom", (u) => u.first_name || "—", "center"),
-    e.colonnePerso("Identifiant", (u) => `@${u.username}`, "center"),
-    e.colonne("Email", "email", "center"),
-    e.colonnePerso("Téléphone", (u) => u.telephone || "—", "center"),
-    e.colonnePerso("Rôle", (u) => LIBELLES_ROLES[u.role] || u.role, "center"),
-    e.colonnePerso("Photo", (u) => (u.photo ? "Oui" : "Non"), "center"),
-    e.colonnePerso("Statut", (u) => (u.is_active ? "Actif" : "Désactivé"), "center"),
-    e.colonnePerso("Membre depuis", (u) => formaterDate(u.date_joined), "center"),
-    e.colonnePerso("Dernière connexion", (u) => formaterDateHeure(u.last_login), "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.nom"), (u) => u.last_name || VALEUR_VIDE, "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.prenom"), (u) => u.first_name || VALEUR_VIDE, "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.identifiant"), (u) => `@${u.username}`, "center"),
+    e.colonne(t("utilisateurs.colonnes.email"), "email", "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.telephone"), (u) => u.telephone || VALEUR_VIDE, "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.role"), (u) => tRef("roles", u.role, LIBELLES_ROLES), "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.photo"), (u) => (u.photo ? t("commun.oui") : t("commun.non")), "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.statut"), (u) => (u.is_active ? t("utilisateurs.statutActif") : t("utilisateurs.statutDesactive")), "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.membreDepuis"), (u) => formaterDate(u.date_joined, locale), "center"),
+    e.colonnePerso(t("utilisateurs.colonnes.derniereConnexion"), (u) => formaterDateHeure(u.last_login, locale), "center"),
   ];
 
   return (
     <Box>
       <PageHeader
         icone={<PeopleIcon />}
-        titre="Utilisateurs et rôles"
-        sousTitre="Comptes du SGCFC-INM, rôles et statuts d'accès (UC-10, RG14-RG15)."
+        titre={t("utilisateurs.titre")}
+        sousTitre={t("utilisateurs.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -378,7 +382,7 @@ export default function UtilisateursPage() {
         <SearchField
           valeur={recherche}
           onChange={(e) => gererRecherche(e.target.value)}
-          placeholder="Rechercher par identifiant, prénom, nom, téléphone, email ou rôle…"
+          placeholder={t("utilisateurs.recherche")}
           largeur={400}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }}
         />
@@ -387,9 +391,9 @@ export default function UtilisateursPage() {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Utilisateurs_${Date.now()}.pdf`,
-              titre: "Liste des comptes utilisateurs",
-              sousTitre: recherche ? `Filtré : ${recherche}` : "",
-              meta: e.metaEdition(utilisateursEnrichis.length),
+              titre: t("utilisateurs.exportTitre"),
+              sousTitre: recherche ? t("utilisateurs.exportFiltre", { recherche }) : "",
+              meta: e.metaEdition(utilisateursEnrichis.length, t("utilisateurs.exportTitre"), t, locale),
               colonnes: colonnesExport(e),
               lignes: utilisateursEnrichis,
             });
@@ -399,16 +403,16 @@ export default function UtilisateursPage() {
             await e.exporterExcel({
               fichier: `Utilisateurs_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Utilisateurs",
-                titre: "Liste des comptes utilisateurs",
-                sousTitre: recherche ? `Filtré : ${recherche}` : "",
-                meta: e.metaEdition(utilisateursEnrichis.length),
+                nom: t("utilisateurs.feuilleUtilisateurs"),
+                titre: t("utilisateurs.exportTitre"),
+                sousTitre: recherche ? t("utilisateurs.exportFiltre", { recherche }) : "",
+                meta: e.metaEdition(utilisateursEnrichis.length, t("utilisateurs.exportTitre"), t, locale),
                 colonnes: colonnesExport(e),
                 lignes: utilisateursEnrichis,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
         />
         <Button
@@ -418,7 +422,7 @@ export default function UtilisateursPage() {
           onClick={ouvrirCreation}
           sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
         >
-          Nouveau compte
+          {t("utilisateurs.nouveauCompte")}
         </Button>
       </Stack>
 
@@ -433,34 +437,34 @@ export default function UtilisateursPage() {
               <TableHead>
                 <TableRow>
                   <EnTeteTriable cle="last_name" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Nom
+                    {t("utilisateurs.colonnes.nom")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="first_name" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Prénom
+                    {t("utilisateurs.colonnes.prenom")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="username" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Identifiant
+                    {t("utilisateurs.colonnes.identifiant")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="email" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Email
+                    {t("utilisateurs.colonnes.email")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="telephone" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Téléphone
+                    {t("utilisateurs.colonnes.telephone")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="role" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Rôle
+                    {t("utilisateurs.colonnes.role")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>Photo</TableCell>
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("utilisateurs.colonnes.photo")}</TableCell>
                   <EnTeteTriable cle="is_active" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Statut
+                    {t("utilisateurs.colonnes.statut")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="date_joined" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Membre depuis
+                    {t("utilisateurs.colonnes.membreDepuis")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="last_login" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Dernière connexion
+                    {t("utilisateurs.colonnes.derniereConnexion")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>Actions</TableCell>
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("commun.actions")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -468,12 +472,12 @@ export default function UtilisateursPage() {
                   <TableRow key={u.id} hover>
                     <TableCell align="center">
                       <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {u.last_name || "—"}
+                        {u.last_name || VALEUR_VIDE}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
                       <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {u.first_name || "—"}
+                        {u.first_name || VALEUR_VIDE}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
@@ -481,11 +485,11 @@ export default function UtilisateursPage() {
                         @{u.username}
                       </Typography>
                     </TableCell>
-                    <TableCell align="center">{u.email || "—"}</TableCell>
-                    <TableCell align="center">{u.telephone || "—"}</TableCell>
+                    <TableCell align="center">{u.email || VALEUR_VIDE}</TableCell>
+                    <TableCell align="center">{u.telephone || VALEUR_VIDE}</TableCell>
                     <TableCell align="center">
                       <Chip
-                        label={LIBELLES_ROLES[u.role] || u.role}
+                        label={tRef("roles", u.role, LIBELLES_ROLES)}
                         size="small"
                         onClick={(e) => ouvrirMenuRole(e, u)}
                         onDelete={(e) => ouvrirMenuRole(e, u)}
@@ -503,8 +507,9 @@ export default function UtilisateursPage() {
                           width: "100%",
                         }}
                       >
-                        <Avatar
-                          src={urlPhoto(u.photo)}
+                        <AvatarStatut
+                          enLigne={Boolean(u.est_en_ligne)}
+                          src={urlMedia(u.photo)}
                           sx={{
                             width: 36,
                             height: 36,
@@ -513,7 +518,7 @@ export default function UtilisateursPage() {
                           }}
                         >
                           {(u.first_name || u.username || "?").charAt(0).toUpperCase()}
-                        </Avatar>
+                        </AvatarStatut>
                       </Box>
                     </TableCell>
                     <TableCell align="center">
@@ -524,24 +529,24 @@ export default function UtilisateursPage() {
                           color: u.is_active ? "success.main" : "error.main",
                         }}
                       >
-                        {u.is_active ? "Actif" : "Désactivé"}
+                        {u.is_active ? t("utilisateurs.statutActif") : t("utilisateurs.statutDesactive")}
                       </Typography>
                     </TableCell>
-                    <TableCell align="center">{formaterDate(u.date_joined)}</TableCell>
-                    <TableCell align="center">{formaterDateHeure(u.last_login)}</TableCell>
+                    <TableCell align="center">{formaterDate(u.date_joined, locale)}</TableCell>
+                    <TableCell align="center">{formaterDateHeure(u.last_login, locale)}</TableCell>
                     <TableCell align="center">
                       <Stack direction="row" spacing={0.3} justifyContent="center">
-                        <Tooltip title="Voir les informations">
+                        <Tooltip title={t("utilisateurs.voirInformations")}>
                           <IconButton size="small" color="info" onClick={() => ouvrirVoirInfo(u)}>
                             <VisibilityOutlinedIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
-                        <Tooltip title="Modifier le compte">
+                        <Tooltip title={t("utilisateurs.modifierCompte")}>
                           <IconButton size="small" onClick={() => ouvrirModification(u)}>
                             <EditOutlinedIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
-                        <Tooltip title={u.is_active ? "Désactiver ce compte" : "Réactiver ce compte"}>
+                        <Tooltip title={u.is_active ? t("utilisateurs.desactiverCompte") : t("utilisateurs.reactiverCompte")}>
                           <span>
                             <IconButton
                               size="small"
@@ -555,7 +560,7 @@ export default function UtilisateursPage() {
                             </IconButton>
                           </span>
                         </Tooltip>
-                        <Tooltip title={estCompteConnecte(u) ? "Vous ne pouvez pas supprimer votre propre compte" : "Supprimer ce compte"}>
+                        <Tooltip title={estCompteConnecte(u) ? t("utilisateurs.suppressionPropreCompte") : t("commun.supprimer")}>
                           <span>
                             <IconButton
                               size="small"
@@ -575,8 +580,8 @@ export default function UtilisateursPage() {
                   <TableRow>
                     <TableCell colSpan={11} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche
-                        ? "Aucun compte ne correspond à votre recherche."
-                        : "Aucun compte utilisateur."}
+                        ? t("utilisateurs.aucunCompte")
+                        : t("utilisateurs.aucunCompteListe")}
                     </TableCell>
                   </TableRow>
                 )}
@@ -602,14 +607,14 @@ export default function UtilisateursPage() {
         onClose={() => { setAncrageRole(null); setUtilisateurRoleCible(null); }}
         slotProps={{ paper: { sx: { minWidth: 200 } } }}
       >
-        {Object.entries(LIBELLES_ROLES).map(([code, libelle]) => (
+        {Object.keys(LIBELLES_ROLES).map((code) => (
           <MenuItem
             key={code}
             selected={utilisateurRoleCible?.role === code}
             onClick={() => gererChangementRoleMenu(code)}
             sx={{ fontSize: 13, fontWeight: 500, minWidth: 200 }}
           >
-            {libelle}
+            {tRef("roles", code, LIBELLES_ROLES)}
           </MenuItem>
         ))}
       </Menu>
@@ -619,7 +624,7 @@ export default function UtilisateursPage() {
           <Stack direction="row" alignItems="center" spacing={1.5} sx={{ minWidth: 0 }}>
             <PastilleIcone icone={<PeopleIcon sx={{ fontSize: 18 }} />} taille={32} />
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }} noWrap>
-              {utilisateurEnEdition ? `Modifier @${utilisateurEnEdition.username}` : "Nouveau compte"}
+              {utilisateurEnEdition ? t("utilisateurs.modifierCompteTitre", { username: utilisateurEnEdition.username }) : t("utilisateurs.nouveauCompte")}
             </Typography>
           </Stack>
           <IconButton onClick={() => setDialogueOuvert(false)} size="small">
@@ -635,20 +640,20 @@ export default function UtilisateursPage() {
             )}
 
             <TextField
-              label="Nom"
+              label={t("utilisateurs.colonnes.nom")}
               fullWidth
               value={formulaire.last_name}
               onChange={(e) => setFormulaire((f) => ({ ...f, last_name: e.target.value }))}
             />
             <TextField
-              label="Prénom"
+              label={t("utilisateurs.colonnes.prenom")}
               fullWidth
               value={formulaire.first_name}
               onChange={(e) => setFormulaire((f) => ({ ...f, first_name: e.target.value }))}
             />
             {!utilisateurEnEdition && (
               <TextField
-                label="Identifiant"
+                label={t("utilisateurs.colonnes.identifiant")}
                 fullWidth
                 value={formulaire.username}
                 onChange={(e) => setFormulaire((f) => ({ ...f, username: e.target.value }))}
@@ -656,35 +661,35 @@ export default function UtilisateursPage() {
               />
             )}
             <TextField
-              label="Email"
+              label={t("utilisateurs.colonnes.email")}
               type="email"
               fullWidth
               value={formulaire.email}
               onChange={(e) => setFormulaire((f) => ({ ...f, email: e.target.value }))}
             />
             <TextField
-              label="Téléphone"
+              label={t("utilisateurs.colonnes.telephone")}
               fullWidth
               value={formulaire.telephone}
               onChange={(e) => setFormulaire((f) => ({ ...f, telephone: e.target.value }))}
-              placeholder="ex. 034 12 345 67"
+              placeholder={t("parametres.telephoneExemple")}
             />
             <TextField
               select
-              label="Rôle"
+              label={t("utilisateurs.colonnes.role")}
               fullWidth
               value={formulaire.role}
               onChange={(e) => setFormulaire((f) => ({ ...f, role: e.target.value }))}
             >
-              {Object.entries(LIBELLES_ROLES).map(([code, libelle]) => (
-                <MenuItem key={code} value={code}>{libelle}</MenuItem>
+              {Object.keys(LIBELLES_ROLES).map((code) => (
+                <MenuItem key={code} value={code}>{tRef("roles", code, LIBELLES_ROLES)}</MenuItem>
               ))}
             </TextField>
 
             <TextField
               label={utilisateurEnEdition
-                ? "Nouveau mot de passe (laisser vide pour conserver)"
-                : "Mot de passe"}
+                ? t("utilisateurs.nouveauMotDePasseOptionnel")
+                : t("utilisateurs.motDePasse")}
               type={voirMotDePasse ? "text" : "password"}
               fullWidth
               value={formulaire.password}
@@ -708,7 +713,7 @@ export default function UtilisateursPage() {
             />
 
             <TextField
-              label="Confirmer le mot de passe"
+              label={t("utilisateurs.confirmerMotDePasse")}
               type={voirConfirmation ? "text" : "password"}
               fullWidth
               value={formulaire.password_confirm}
@@ -733,9 +738,9 @@ export default function UtilisateursPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueOuvert(false)}>Annuler</Button>
+          <Button onClick={() => setDialogueOuvert(false)}>{t("commun.annuler")}</Button>
           <Button variant="contained" onClick={gererEnregistrement} disabled={enCours}>
-            {enCours ? <CircularProgress size={18} /> : (utilisateurEnEdition ? "Enregistrer" : "Créer")}
+            {enCours ? <CircularProgress size={18} /> : (utilisateurEnEdition ? t("commun.enregistrer") : t("utilisateurs.creer"))}
           </Button>
         </DialogActions>
       </Dialog>
@@ -755,7 +760,7 @@ export default function UtilisateursPage() {
               taille={32}
             />
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              Informations du compte
+              {t("utilisateurs.informationsTitre")}
             </Typography>
           </Stack>
           <IconButton onClick={() => setUtilisateurAVoir(null)} size="small">
@@ -774,8 +779,10 @@ export default function UtilisateursPage() {
                   justifyContent: "center",
                 }}
               >
-                <Avatar
-                  src={urlPhoto(utilisateurAVoir.photo)}
+                <AvatarStatut
+                  enLigne={Boolean(utilisateurAVoir.est_en_ligne)}
+                  src={urlMedia(utilisateurAVoir.photo)}
+                  badgeSx={{ width: "14px", height: "14px", minWidth: "14px" }}
                   sx={{
                     width: 96,
                     height: 96,
@@ -788,7 +795,7 @@ export default function UtilisateursPage() {
                   {(utilisateurAVoir.first_name || utilisateurAVoir.username || "?")
                     .charAt(0)
                     .toUpperCase()}
-                </Avatar>
+                </AvatarStatut>
 
                 <Box sx={{ textAlign: "center", mt: 1.5, width: "100%" }}>
                   <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
@@ -800,7 +807,7 @@ export default function UtilisateursPage() {
                   </Typography>
                   <Chip
                     size="small"
-                    label={LIBELLES_ROLES[utilisateurAVoir.role] || utilisateurAVoir.role}
+                    label={tRef("roles", utilisateurAVoir.role, LIBELLES_ROLES)}
                     sx={{
                       mt: 1,
                       fontWeight: 600,
@@ -814,27 +821,27 @@ export default function UtilisateursPage() {
               <Divider sx={{ width: "100%" }} />
 
               <Stack spacing={1.2} sx={{ width: "100%" }}>
-                <LigneInfo label="Nom" valeur={utilisateurAVoir.last_name || "—"} />
-                <LigneInfo label="Prénom" valeur={utilisateurAVoir.first_name || "—"} />
-                <LigneInfo label="Identifiant" valeur={`@${utilisateurAVoir.username}`} />
-                <LigneInfo label="Email" valeur={utilisateurAVoir.email || "—"} />
-                <LigneInfo label="Téléphone" valeur={utilisateurAVoir.telephone || "—"} />
+                <LigneInfo label={t("utilisateurs.colonnes.nom")} valeur={utilisateurAVoir.last_name || VALEUR_VIDE} />
+                <LigneInfo label={t("utilisateurs.colonnes.prenom")} valeur={utilisateurAVoir.first_name || VALEUR_VIDE} />
+                <LigneInfo label={t("utilisateurs.colonnes.identifiant")} valeur={`@${utilisateurAVoir.username}`} />
+                <LigneInfo label={t("utilisateurs.colonnes.email")} valeur={utilisateurAVoir.email || VALEUR_VIDE} />
+                <LigneInfo label={t("utilisateurs.colonnes.telephone")} valeur={utilisateurAVoir.telephone || VALEUR_VIDE} />
                 <LigneInfo
-                  label="Rôle"
-                  valeur={LIBELLES_ROLES[utilisateurAVoir.role] || utilisateurAVoir.role}
+                  label={t("utilisateurs.colonnes.role")}
+                  valeur={tRef("roles", utilisateurAVoir.role, LIBELLES_ROLES)}
                 />
                 <LigneInfo
-                  label="Statut"
-                  valeur={utilisateurAVoir.is_active ? "Actif" : "Désactivé"}
+                  label={t("utilisateurs.colonnes.statut")}
+                  valeur={utilisateurAVoir.is_active ? t("utilisateurs.statutActif") : t("utilisateurs.statutDesactive")}
                 />
-                <LigneInfo label="Membre depuis" valeur={formaterDate(utilisateurAVoir.date_joined)} />
-                <LigneInfo label="Dernière connexion" valeur={formaterDateHeure(utilisateurAVoir.last_login)} />
+                <LigneInfo label={t("utilisateurs.membreDepuis")} valeur={formaterDate(utilisateurAVoir.date_joined, locale)} />
+                <LigneInfo label={t("utilisateurs.derniereConnexion")} valeur={formaterDateHeure(utilisateurAVoir.last_login, locale)} />
               </Stack>
             </Stack>
           )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setUtilisateurAVoir(null)}>Fermer</Button>
+          <Button onClick={() => setUtilisateurAVoir(null)}>{t("commun.fermer")}</Button>
           {utilisateurAVoir && (
             <Button
               variant="outlined"
@@ -845,7 +852,7 @@ export default function UtilisateursPage() {
                 ouvrirModification(u);
               }}
             >
-              Modifier
+              {t("commun.modifier")}
             </Button>
           )}
         </DialogActions>
@@ -862,7 +869,7 @@ export default function UtilisateursPage() {
             <>
               <Box sx={{ display: "flex", justifyContent: "center", width: "100%" }}>
                 <Avatar
-                  src={urlPhoto(dialogueConfirmationActivation.utilisateur.photo)}
+                  src={urlMedia(dialogueConfirmationActivation.utilisateur.photo)}
                   sx={{
                     width: 64,
                     height: 64,
@@ -884,57 +891,64 @@ export default function UtilisateursPage() {
               </Typography>
               <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>
                 {dialogueConfirmationActivation.utilisateur.is_active
-                  ? "Désactiver ce compte ?"
-                  : "Réactiver ce compte ?"}
+                  ? t("utilisateurs.desactiverCompteQuestion")
+                  : t("utilisateurs.reactiverCompteQuestion")}
               </Typography>
               <Typography variant="body2" color="text.secondary">
                 {dialogueConfirmationActivation.utilisateur.is_active
-                  ? `Le compte @${dialogueConfirmationActivation.utilisateur.username} ne pourra plus se connecter au SGCFC-INM.`
-                  : `Le compte @${dialogueConfirmationActivation.utilisateur.username} pourra à nouveau se connecter.`}
+                  ? t("utilisateurs.desactiverDetail", { username: dialogueConfirmationActivation.utilisateur.username })
+                  : t("utilisateurs.reactiverDetail", { username: dialogueConfirmationActivation.utilisateur.username })}
               </Typography>
             </>
           )}
         </DialogContent>
         <DialogActions sx={{ justifyContent: "center", pb: 3, gap: 1 }}>
           <Button onClick={() => setDialogueConfirmationActivation({ ouvert: false, utilisateur: null })}>
-            Annuler
+            {t("commun.annuler")}
           </Button>
           <Button
             variant="contained"
             color={dialogueConfirmationActivation.utilisateur?.is_active ? "error" : "success"}
             onClick={confirmerBasculeActivation}
           >
-            {dialogueConfirmationActivation.utilisateur?.is_active ? "Désactiver" : "Réactiver"}
+            {dialogueConfirmationActivation.utilisateur?.is_active ? t("utilisateurs.desactiver") : t("utilisateurs.reactiver")}
           </Button>
         </DialogActions>
       </Dialog>
 
       <ConfirmDialog
         ouvert={Boolean(confirmationRole)}
-        titre="Modifier le rôle de ce compte ?"
+        titre={t("utilisateurs.modifierRoleTitre")}
         icone={<PeopleIcon sx={{ fontSize: 24 }} />}
         couleur="warning"
-        texteConfirmer="Changer le rôle"
+        texteConfirmer={t("utilisateurs.changerRole")}
         onConfirmer={confirmerChangementRole}
         onAnnuler={() => setConfirmationRole(null)}
         message={
           confirmationRole
-            ? `Le compte @${confirmationRole.utilisateur.username} passera de « ${LIBELLES_ROLES[confirmationRole.utilisateur.role]} » à « ${LIBELLES_ROLES[confirmationRole.nouveauRole] || confirmationRole.nouveauRole} » (RG14).`
+            ? t("utilisateurs.roleMessage", {
+              username: confirmationRole.utilisateur.username,
+              ancien: tRef("roles", confirmationRole.utilisateur.role, LIBELLES_ROLES),
+              nouveau: tRef("roles", confirmationRole.nouveauRole, LIBELLES_ROLES),
+            })
             : undefined
         }
       />
 
       <ConfirmDialog
         ouvert={Boolean(confirmationSuppression)}
-        titre="Supprimer ce compte ?"
+        titre={t("utilisateurs.supprimerTitre")}
         message={
           confirmationSuppression
-            ? `Le compte @${confirmationSuppression.username} (${LIBELLES_ROLES[confirmationSuppression.role] || confirmationSuppression.role}) sera définitivement supprimé. Cette action est irréversible.`
+            ? t("utilisateurs.supprimerMessage", {
+              username: confirmationSuppression.username,
+              role: tRef("roles", confirmationSuppression.role, LIBELLES_ROLES),
+            })
             : undefined
         }
         icone={<DeleteOutlineIcon sx={{ fontSize: 24 }} />}
         couleur="error"
-        texteConfirmer="Supprimer"
+        texteConfirmer={t("commun.supprimer")}
         enCours={suppressionEnCours}
         onConfirmer={confirmerSuppression}
         onAnnuler={() => !suppressionEnCours && setConfirmationSuppression(null)}

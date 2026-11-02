@@ -9,13 +9,16 @@ try {
   utilisateurInitial = null;
 }
 
+// Authentifié seulement si access ET refresh présents
+const estAuthentifieInitial = Boolean(accessInitial && refreshInitial);
+
 const authSlice = createSlice({
   name: "auth",
   initialState: {
     access: accessInitial,
     refresh: refreshInitial,
     utilisateur: utilisateurInitial,
-    estAuthentifie: Boolean(accessInitial),
+    estAuthentifie: estAuthentifieInitial,
   },
   reducers: {
     setTokens: (state, action) => {
@@ -24,8 +27,10 @@ const authSlice = createSlice({
         state.refresh = action.payload.refresh;
         localStorage.setItem("sgcfc_refresh", action.payload.refresh);
       }
-      state.estAuthentifie = true;
-      localStorage.setItem("sgcfc_access", state.access);
+      state.estAuthentifie = Boolean(state.access && state.refresh);
+      if (state.access) {
+        localStorage.setItem("sgcfc_access", state.access);
+      }
     },
     setUtilisateur: (state, action) => {
       state.utilisateur = action.payload;

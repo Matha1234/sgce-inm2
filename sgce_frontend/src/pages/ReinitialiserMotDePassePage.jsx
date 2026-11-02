@@ -14,6 +14,7 @@ import { useDispatch } from "react-redux";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { reinitialiserMotDePasse } from "../api/authApi";
+import { useLangue } from "../i18n/LangueProvider";
 import { logout } from "../store/authSlice";
 import logoInm from "../assets/logo-inm.png";
 
@@ -34,6 +35,7 @@ export default function ReinitialiserMotDePassePage() {
   const [parametres] = useSearchParams();
   const theme = useTheme();
   const sombre = theme.palette.mode === "dark";
+  const { t } = useLangue();
 
   const uid = parametres.get("uid") || "";
   const token = parametres.get("token") || "";
@@ -66,7 +68,7 @@ export default function ReinitialiserMotDePassePage() {
     setErreur("");
 
     if (nouveauMotDePasse !== confirmation) {
-      setErreur("Les deux mots de passe ne correspondent pas.");
+      setErreur(t("reinitialisation.erreurConfirmation"));
       return;
     }
 
@@ -75,7 +77,11 @@ export default function ReinitialiserMotDePassePage() {
       await reinitialiserMotDePasse(uid, token, nouveauMotDePasse);
       setReinitialisationReussie(true);
     } catch (err) {
-      if (err.response && err.response.data) {
+      if (err.response && err.response.status === 429) {
+        // Plafond par adresse IP (P3) : le serveur répond un message DRF en
+        // anglais, il est traduit ici plutôt que recopié tel quel.
+        setErreur(t("reinitialisation.erreurTropDeTentatives"));
+      } else if (err.response && err.response.data) {
         const donnees = err.response.data;
         if (donnees.nouveau_mot_de_passe) {
           setErreur(
@@ -88,10 +94,10 @@ export default function ReinitialiserMotDePassePage() {
         } else if (donnees.detail) {
           setErreur(donnees.detail);
         } else {
-          setErreur("La réinitialisation a échoué. Veuillez réessayer.");
+          setErreur(t("reinitialisation.erreurEchec"));
         }
       } else {
-        setErreur("Impossible de contacter le serveur. Vérifiez que le backend est démarré.");
+        setErreur(t("login.erreurServeur"));
       }
     } finally {
       setEnCours(false);
@@ -162,11 +168,10 @@ export default function ReinitialiserMotDePassePage() {
             <CheckCircleOutlinedIcon sx={{ fontSize: 28 }} />
           </Box>
           <Typography sx={{ fontWeight: 800, fontSize: 18, mb: 0.5, color: "text.primary" }}>
-            Mot de passe réinitialisé
+            {t("reinitialisation.reussiTitre")}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 2.5, fontSize: 12.5 }}>
-            Votre mot de passe a été modifié avec succès.
-            Redirection vers la page de connexion…
+            {t("reinitialisation.reussiDetail")}
           </Typography>
           <Button
             variant="contained"
@@ -184,7 +189,7 @@ export default function ReinitialiserMotDePassePage() {
               "&:hover": { background: gradientBoutonHover },
             }}
           >
-            Aller à la connexion
+            {t("reinitialisation.allerConnexion")}
           </Button>
         </Box>
       );
@@ -209,10 +214,10 @@ export default function ReinitialiserMotDePassePage() {
             <ErrorOutlinedIcon sx={{ fontSize: 28 }} />
           </Box>
           <Typography sx={{ fontWeight: 800, fontSize: 18, mb: 0.5, color: "text.primary" }}>
-            Lien invalide
+            {t("reinitialisation.lienInvalideTitre")}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 2.5, fontSize: 12.5 }}>
-            Ce lien est incomplet ou a expiré. Relancez une demande depuis la page de connexion.
+            {t("reinitialisation.lienInvalideDetail")}
           </Typography>
           <Button
             variant="contained"
@@ -230,7 +235,7 @@ export default function ReinitialiserMotDePassePage() {
               "&:hover": { background: gradientBoutonHover },
             }}
           >
-            Retour à la connexion
+            {t("login.retourConnexion")}
           </Button>
         </Box>
       );
@@ -264,10 +269,10 @@ export default function ReinitialiserMotDePassePage() {
             <LockResetIcon sx={{ fontSize: 24 }} />
           </Box>
           <Typography sx={{ fontWeight: 800, fontSize: 18, mb: 0.3, color: "text.primary" }}>
-            Nouveau mot de passe
+            {t("reinitialisation.titre")}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ fontSize: 12.5 }}>
-            Choisissez un nouveau mot de passe pour votre compte SGCFC-INM.
+            {t("reinitialisation.intro")}
           </Typography>
         </Box>
 
@@ -279,7 +284,7 @@ export default function ReinitialiserMotDePassePage() {
 
         <Box component="form" onSubmit={gererSoumission} noValidate sx={{ width: "100%" }}>
           <TextField
-            label="Nouveau mot de passe"
+            label={t("reinitialisation.nouveauMotDePasse")}
             type={motDePasseVisible ? "text" : "password"}
             size="small"
             fullWidth
@@ -324,7 +329,7 @@ export default function ReinitialiserMotDePassePage() {
           />
 
           <TextField
-            label="Confirmer le mot de passe"
+            label={t("reinitialisation.confirmer")}
             type={motDePasseVisible ? "text" : "password"}
             size="small"
             fullWidth
@@ -377,7 +382,7 @@ export default function ReinitialiserMotDePassePage() {
             }}
           >
             {enCours && <CircularProgress size={18} color="inherit" sx={{ mr: 1 }} />}
-            {enCours ? "Réinitialisation…" : "Réinitialiser le mot de passe"}
+            {enCours ? t("reinitialisation.enCours") : t("reinitialisation.soumettre")}
           </Button>
         </Box>
       </>
@@ -516,8 +521,7 @@ export default function ReinitialiserMotDePassePage() {
               maxWidth: 250,
             }}
           >
-            Gestion des coûts, de la fabrication et du contrôle du prix de
-            revient pour l&apos;Imprimerie Nationale.
+            {t("login.tagline")}
           </Typography>
 
           <Box
@@ -535,7 +539,7 @@ export default function ReinitialiserMotDePassePage() {
               color: "inherit",
             }}
           >
-            Espace sécurisé
+            {t("login.espaceSecurise")}
           </Box>
         </Box>
 
@@ -582,7 +586,7 @@ export default function ReinitialiserMotDePassePage() {
               display: "block",
             }}
           >
-            © {new Date().getFullYear()} Imprimerie Nationale de Madagascar
+            {t("login.copyright", { annee: new Date().getFullYear() })}
           </Typography>
         </Paper>
       </Box>

@@ -1,5 +1,6 @@
 import { Button, CircularProgress, Dialog, DialogActions, DialogContent, Typography } from "@mui/material";
 import { PastilleIcone } from "./PageHeader";
+import { useLangue } from "../../i18n/LangueProvider";
 
 /**
  * Dialogue de confirmation réutilisable : demande à l'utilisateur de
@@ -22,12 +23,13 @@ export default function ConfirmDialog({
   message,
   icone,
   couleur = "primary",
-  texteConfirmer = "Confirmer",
-  texteAnnuler = "Annuler",
+  texteConfirmer,
+  texteAnnuler,
   enCours = false,
   onConfirmer,
   onAnnuler,
 }) {
+  const { t } = useLangue();
   return (
     <Dialog open={ouvert} onClose={enCours ? undefined : onAnnuler} maxWidth="xs" fullWidth>
       <DialogContent sx={{ textAlign: "center", py: 3 }}>
@@ -43,7 +45,7 @@ export default function ConfirmDialog({
       </DialogContent>
       <DialogActions sx={{ justifyContent: "center", pb: 3, gap: 1 }}>
         <Button onClick={onAnnuler} disabled={enCours}>
-          {texteAnnuler}
+          {texteAnnuler ?? t("commun.annuler")}
         </Button>
         <Button
           variant="contained"
@@ -52,7 +54,7 @@ export default function ConfirmDialog({
           disabled={enCours}
           startIcon={enCours ? <CircularProgress size={16} color="inherit" /> : undefined}
         >
-          {enCours ? "Traitement…" : texteConfirmer}
+          {enCours ? t("commun.traitement") : texteConfirmer ?? t("commun.confirmer")}
         </Button>
       </DialogActions>
     </Dialog>

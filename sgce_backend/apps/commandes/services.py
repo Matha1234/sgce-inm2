@@ -22,22 +22,35 @@ devis passe a valide=True (RG4) et réalise, en une seule transaction :
 
 Idempotent : ne fait rien si la commande dispose deja d'un dossier (RG5 -
 « une seule fois par commande »).
+
+`completer_dossier_fabrication` est la variante de REPARATION : elle agit sur
+un dossier DEJA existant (ne peut donc pas passer par la vue, un devis valide
+etant bloque par RG16) et ne fait que combler ce qui manque — etapes et
+reservations. Elle partage les memes helpers que la generation normale, pour
+qu'un dossier repare soit strictement identique a un dossier bien genere.
 """
 
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, Sum
 
 from .models import (
+    Article,
     Atelier,
+    Commande,
     DossierFabrication,
     EtapeProduction,
     LigneMatiereDevis,
     LigneOperationDevis,
     MouvementStock,
 )
+
+# Libelle de l'etape unique cree pour un dossier hors catalogue (P2.3, RG7).
+# Partage entre la generation normale et la reparation des dossiers historiques
+# pour que les deux ecrivent exactement la meme trace.
+LIBELLE_ETAPE_HORS_CATALOGUE = "Fabrication sur mesure — à planifier (hors catalogue)"
 
 
 def _choisir_atelier_le_moins_charge():
@@ -90,47 +103,302 @@ def generer_dossier_fabrication(devis):
         # la gamme d'operations effectivement engagee au devis (et non du
         # catalogue générique - RG35/RG39), composant par composant, dans
         # l'ordre d'execution.
-        lignes_operation = (
-            LigneOperationDevis.objects.filter(ligne_devis__devis=devis)
-            .select_related("poste", "ligne_devis__composant")
-            .order_by("ligne_devis__composant__ordre", "ordre_execution")
-        )
-        for rang, ligne in enumerate(lignes_operation, start=1):
+        etapes_creees = _generer_etapes_manquantes(dossier, devis)
+
+        # P2 : un devis hors catalogue ne comporte aucune gamme (pas de
+        # LigneOperationDevis — le catalogue n'a pas ete instancie), le dossier
+        # n'avait alors AUCUNE etape. Faute d'etape, le Chef d'atelier ne peut
+        # rien demarrer ni saisir d'execution reelle (RG17, RG35), et le
+        # controle du prix de revient a posteriori (RG28) n'a plus de support :
+        # la fabrication sur mesure sortait du circuit de suivi. On cree une
+        # etape unique, volontairement generique et sans poste de charge, que le
+        # Chef d'atelier ajuste lui-meme (il peut en ajouter d'autres via
+        # l'api, l'etape restant la trace minimale de la mise en production).
+        if etapes_creees == 0 and not dossier.etapes.exists():
             EtapeProduction.objects.create(
                 dossier=dossier,
-                ordre=rang,
-                libelle=f"{ligne.ligne_devis.composant.designation} — {ligne.poste.nom}",
-                poste=ligne.poste,
+                ordre=1,
+                libelle=LIBELLE_ETAPE_HORS_CATALOGUE,
+                poste=None,
             )
 
-        # RG34 : réservation des matières nécessaires avant toute sortie
-        # physique réelle, agrégée par article (plusieurs composants ou
-        # options du devis peuvent partager le même article). La
-        # vérification de disponibilité (RG11) est appliquée par
-        # MouvementStock.save() : une réservation impossible fait échouer
-        # toute la transaction, sans dossier orphelin ni réservation
-        # partielle.
-        besoins = {}
-        lignes_matiere = LigneMatiereDevis.objects.filter(
-            ligne_devis__devis=devis
-        ).select_related("article")
-        for ligne in lignes_matiere:
-            besoins[ligne.article_id] = (
-                besoins.get(ligne.article_id, Decimal("0")) + ligne.quantite_estimee
-            )
+        # RG34 : reservation des matieres necessaires avant toute sortie
+        # physique reelle (voir _reserver_besoins_matieres).
+        _reserver_besoins_matieres(devis, dossier)
 
-        for article_id, quantite in besoins.items():
-            if quantite <= 0:
-                continue
+    return dossier
+
+
+def besoins_matieres_par_article(devis):
+    """
+    RG34 : besoins de matiere d'un devis, agreges par article (plusieurs
+    composants ou options du devis peuvent partager le meme article).
+    """
+    besoins = {}
+    lignes_matiere = LigneMatiereDevis.objects.filter(
+        ligne_devis__devis=devis
+    ).select_related("article")
+    for ligne in lignes_matiere:
+        besoins[ligne.article_id] = (
+            besoins.get(ligne.article_id, Decimal("0")) + ligne.quantite_estimee
+        )
+    return besoins
+
+
+def _reserver_besoins_matieres(devis, dossier, commentaire=None):
+    """
+    RG34 : reserve les matieres necessaires au devis pour ce dossier.
+
+    Idempotent par construction : la quantite deja reservee POUR CE MEME DOSSIER
+    est deduite du besoin, de sorte que la generation a la validation d'un devis
+    (dossier neuf, rien de reserve) et la reparation d'un dossier ancien
+    (`reparer_devis_historiques`) passent par le meme code sans jamais
+    double-reserver.
+
+    La verification de disponibilite (RG11) est appliquee par
+    MouvementStock.save() : une reservation impossible leve une ValidationError,
+    et l'appelant decide s'il rouleback (generation normale : aucune
+    reservation partielle) ou s'il le signale (reparation).
+
+    Retourne la liste des mouvements crees.
+    """
+    besoins = besoins_matieres_par_article(devis)
+    if commentaire is None:
+        commentaire = (
+            f"Réservation automatique à la génération du dossier "
+            f"{dossier.numero_dossier} (RG34)."
+        )
+
+    deja_reserve = {
+        ligne["article_id"]: ligne["total"] or Decimal("0")
+        for ligne in MouvementStock.objects.filter(
+            dossier=dossier,
+            type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
+        ).values("article_id").annotate(total=Sum("quantite"))
+    }
+
+    # Cohérence des échelles décimales : LigneMatiereDevis.quantite_estimee
+    # est définie sur 3 décimales (le catalogue peut décrire 0,025 kg par
+    # exemplaire), alors que MouvementStock.quantite et les colonnes de
+    # stock de l'article n'en admettent que 2. MouvementStock.save()
+    # appelant full_clean(), la réservation était refusée (« Assurez-vous
+    # qu'il n'y a pas plus de 2 chiffres après la virgule ») : la
+    # validation d'un devis catalogue partait en 400 sans dossier. On
+    # ramène le besoin à l'échelle du stock en arrondissant À LA HAUSSE,
+    # pour ne jamais sous-réserver (RG11/RG34 restent prudents).
+    echelle_stock = MouvementStock._meta.get_field("quantite").decimal_places
+
+    mouvements = []
+    for article_id, quantite in besoins.items():
+        manquant = quantite - deja_reserve.get(article_id, Decimal("0"))
+        if manquant <= 0:
+            continue
+        quantite_reservation = manquant.quantize(
+            Decimal(1).scaleb(-echelle_stock), rounding=ROUND_CEILING
+        )
+        mouvements.append(
             MouvementStock.objects.create(
                 article_id=article_id,
                 dossier=dossier,
                 type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
-                quantite=quantite,
-                commentaire=(
-                    f"Réservation automatique à la génération du dossier "
-                    f"{dossier.numero_dossier} (RG34)."
-                ),
+                quantite=quantite_reservation,
+                commentaire=commentaire,
+            )
+        )
+    return mouvements
+
+
+def _generer_etapes_manquantes(dossier, devis):
+    """
+    RG7 : cree les etapes de production du dossier a partir de la gamme
+    reellement engagee au devis.
+
+    Ne s'applique que si le dossier n'a AUCUNE etape : `EtapeProduction` ne
+    porte pas de cle vers `LigneOperationDevis` (uniquement un libelle, un poste
+    et un ordre), il est donc impossible de savoir quelle etape existante
+    correspond a quelle ligne du devis. Injecter des etapes a cote d'etapes deja
+    saisies a la main — eventuellement deja TERMINEE — reviendrait a fausser le
+    suivi de production (RG17) et le controle du prix de revient (RG28).
+
+    Retourne le nombre d'etapes creees.
+    """
+    if dossier.etapes.exists():
+        return 0
+
+    lignes_operation = (
+        LigneOperationDevis.objects.filter(ligne_devis__devis=devis)
+        .select_related("poste", "ligne_devis__composant")
+        .order_by("ligne_devis__composant__ordre", "ordre_execution")
+    )
+    for rang, ligne in enumerate(lignes_operation, start=1):
+        EtapeProduction.objects.create(
+            dossier=dossier,
+            ordre=rang,
+            libelle=f"{ligne.ligne_devis.composant.designation} — {ligne.poste.nom}",
+            poste=ligne.poste,
+        )
+    return lignes_operation.count()
+
+
+def completer_dossier_fabrication(devis):
+    """
+    Repare le dossier de fabrication deja existant d'un devis (RG7, RG34), sans
+    le recrer : complete mecaniquement ce qui manque.
+
+    Utilise par `reparer_devis_historiques` sur les dossiers nés avant que la
+    génération automatique ne soit corrigée (dossier sans étape, donc sans
+    trace de mise en production, et sans reservation, donc matiere non bloquee
+    au magasin).
+
+    Retourne un dict pour le rapport.
+    """
+    resultat = {
+        "dossier": None,
+        "etapes_creees": 0,
+        "reservations_creees": 0,
+        "avertissements": [],
+    }
+
+    dossier = getattr(devis.commande, "dossier_fabrication", None)
+    if dossier is None:
+        resultat["avertissements"].append(
+            "aucun dossier de fabrication pour cette commande"
+        )
+        return resultat
+
+    resultat["etapes_creees"] = _generer_etapes_manquantes(dossier, devis)
+    if resultat["etapes_creees"] == 0 and not dossier.etapes.exists():
+        if not devis.produit_catalogue_id:
+            # Dossier hors catalogue : meme etape minimale que a la creation
+            # normale (RG7, P2.3), que le Chef d'atelier detaille ensuite.
+            EtapeProduction.objects.create(
+                dossier=dossier,
+                ordre=1,
+                libelle=LIBELLE_ETAPE_HORS_CATALOGUE,
+                poste=None,
+            )
+            resultat["etapes_creees"] = 1
+        else:
+            # Sans gamme au devis, aucune etape ne peut être déduite. Labelliser
+            # l'etape « hors catalogue » serait un mensonge puisque le devis
+            # reference un produit : la donnee maitre est a completer dans le
+            # catalogue, puis relancer la reparation.
+            resultat["avertissements"].append(
+                "aucune ligne d'operation au devis : aucune etape ne peut être "
+                "generee (completer la gamme du produit en catalogue)"
             )
 
-    return dossier
+    mouvements = _reserver_besoins_matieres(
+        devis, dossier,
+        commentaire=(
+            f"Réservation complémentaire à la réparation du dossier "
+            f"{dossier.numero_dossier} (RG34)."
+        ),
+    )
+    resultat["reservations_creees"] = len(mouvements)
+    resultat["dossier"] = dossier
+    return resultat
+
+
+# ---------------------------------------------------------------------
+# Annulation d'une commande (P2)
+# ---------------------------------------------------------------------
+def _liberer_reservations_dossier(dossier, commande, mention_auteur=""):
+    """
+    Rend au magasin les quantites encore reservees pour un dossier.
+
+    La liberation passe obligatoirement par un mouvement de type LIBERATION :
+    les mouvements de stock sont une trace comptable (MouvementStock.delete()
+    est interdit, RG9/RG10), on ne peut pas revenir en arriere silencieusement
+    en touchant Article.quantite_reservee.
+
+    Le solde a liberer est calcule de facon conservative (reservations - sorties
+    - liberations deja enregistrees) : une sortie superieure a la reservation ne
+    doit jamais faire liberer plus que ce qui etait reserve, et la quantite est
+    de toute facon plafonnee au reserve reel de l'article.
+    """
+    soldes = (
+        MouvementStock.objects.filter(dossier=dossier)
+        .values("article_id")
+        .annotate(
+            reserve=Sum(
+                "quantite",
+                filter=Q(type_mouvement=MouvementStock.TypeMouvement.RESERVATION),
+            ),
+            sorti=Sum(
+                "quantite",
+                filter=Q(type_mouvement=MouvementStock.TypeMouvement.SORTIE),
+            ),
+            libere=Sum(
+                "quantite",
+                filter=Q(type_mouvement=MouvementStock.TypeMouvement.LIBERATION),
+            ),
+        )
+    )
+
+    for solde in soldes:
+        reserve = solde["reserve"] or Decimal("0")
+        sorti = solde["sorti"] or Decimal("0")
+        libere = solde["libere"] or Decimal("0")
+        en_reserve = reserve - sorti - libere
+        if en_reserve <= 0:
+            continue
+
+        article = Article.objects.get(pk=solde["article_id"])
+        quantite_a_liberer = min(en_reserve, article.quantite_reservee)
+        if quantite_a_liberer <= 0:
+            continue
+
+        MouvementStock.objects.create(
+            article_id=solde["article_id"],
+            dossier=dossier,
+            type_mouvement=MouvementStock.TypeMouvement.LIBERATION,
+            quantite=quantite_a_liberer,
+            commentaire=(
+                f"Libération automatique — commande {commande.numero} "
+                f"annulée{mention_auteur}."
+            ),
+        )
+
+
+@transaction.atomic
+def annuler_commande(commande, par=None):
+    """
+    P2 : `Commande.Statut.ANNULEE` etait declare, traduit dans l'interface et
+    colore, mais aucune ecriture ne pouvait l'atteindre — `statut` est en
+    lecture seule dans CommandeSerializer et aucune vue n'exposait
+    d'annulation. Une commande annulee par l'organisme client restait donc
+    vivante dans le systeme et, pire, conservait ses reserves de stock (RG34)
+    qui bloquaient la capacite disponible pour les autres commandes.
+
+    Regles appliquees :
+      - annulation possible tant que la fabrication n'a pas demarre
+        (EN_ATTENTE, DEVIS, VALIDEE) ;
+      - refusee si la production est lancee (le Chef d'atelier doit d'abord
+        traiter le dossier) ou si la commande est deja LIVREE — dans ce cas
+        c'est le circuit facture (RG12/RG13) qui traite le retour ;
+      - les quantites encore reservees sont liberees par un mouvement trace ;
+      - le statut est pose par save(), donc la notification automatique RG18
+        part vers l'Administrateur et l'auteur de la commande.
+    """
+    if commande.statut == Commande.Statut.ANNULEE:
+        raise ValidationError("Cette commande est déjà annulée.")
+    if commande.statut == Commande.Statut.LIVREE:
+        raise ValidationError(
+            "Une commande livrée ne peut plus être annulée : la marchandise a "
+            "été produite et remise ; cela se traite par le circuit de facturation."
+        )
+    if commande.statut == Commande.Statut.EN_PRODUCTION:
+        raise ValidationError(
+            "La production est démarrée : terminez d'abord le dossier de "
+            "fabrication avant d'annuler la commande."
+        )
+
+    mention_auteur = f" par {par.username}" if par is not None else ""
+    dossier = getattr(commande, "dossier_fabrication", None)
+    if dossier is not None:
+        _liberer_reservations_dossier(dossier, commande, mention_auteur)
+
+    commande.statut = Commande.Statut.ANNULEE
+    commande.save(update_fields=["statut"])
+    return commande

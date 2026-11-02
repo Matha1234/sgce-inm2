@@ -40,6 +40,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'core.middleware.PresenceMiddleware',
 ]
 
 ROOT_URLCONF = 'core.urls'
@@ -73,11 +74,34 @@ DATABASES = {
         ),
         'USER': config('ORACLE_USER'),
         'PASSWORD': config('ORACLE_PASSWORD'),
+        # Réutilise la connexion Oracle entre les requêtes : ouvrir une
+        # nouvelle connexion à chaque appel coûtait 0,5 à 3 s sur le poste
+        # cible. 0 = ancien comportement (une connexion par requête).
+        'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=300, cast=int),
+        # Vérifie que la connexion réutilisée est toujours vivante (Oracle
+        # peut couper une session inactive) avant de l'utiliser.
+        'CONN_HEALTH_CHECKS': True,
     }
 }
 # ────────────────────────────────────────────────────────────────────────
 
 AUTH_USER_MODEL = 'utilisateurs.Utilisateur'
+
+# ── Hachage des mots de passe ────────────────────────────────────────────
+# Le PBKDF2 par défaut de Django 5.2 (1 000 000 d'itérations) coûtait 20 à
+# 30 s par connexion sur le matériel cible. Le coût est désormais calibré par
+# l'environnement (PASSWORD_HASH_ITERATIONS) tout en conservant l'algorithme
+# pbkdf2_sha256 : les hashes existants restent vérifiables et sont ré-hachés
+# au nouveau coût lors de la première connexion réussie.
+PASSWORD_HASH_ITERATIONS = config('PASSWORD_HASH_ITERATIONS', default=100_000, cast=int)
+PASSWORD_HASHERS = [
+    'core.hashers.IterationsPBKDF2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+    'django.contrib.auth.hashers.Argon2PasswordHasher',
+    'django.contrib.auth.hashers.BCryptSHA256PasswordHasher',
+    'django.contrib.auth.hashers.ScryptPasswordHasher',
+]
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
@@ -143,6 +167,15 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.IsAuthenticated',
     ),
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    # P3 : pas de DEFAULT_THROTTLE_CLASSES - les ecrans du SGCE legitimes
+    # declenchent des rafales de requetes (tableaux, exports, photos) qu'un
+    # seuil global finirait par casser. Ces deux seuils ne visent que les
+    # routes publiques d'authentification (apps/utilisateurs/throttling.py).
+    'DEFAULT_THROTTLE_RATES': {
+        'connexion': config('THROTTLE_CONNEXION', default='15/min'),
+        'reinitialisation': config('THROTTLE_REINITIALISATION', default='10/hour'),
+        'renouvellement': config('THROTTLE_RENOUVELLEMENT', default='60/min'),
+    },
 }
 
 # ── API Documentation ─────────────────────────────────────────────────────

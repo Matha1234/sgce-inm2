@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Autocomplete, Box, Button, CircularProgress, Dialog, DialogActions,
+  Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead,
   TableRow, TextField, Tooltip, Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import CloseIcon from "@mui/icons-material/Close";
+import PaidIcon from "@mui/icons-material/Paid";
+import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
 import PictureAsPdfIcon from "@mui/icons-material/PictureAsPdf";
 import TableChartIcon from "@mui/icons-material/TableChart";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import { useSelector } from "react-redux";
 import {
-  creerFacture, listerDossiers, listerFactures, recupererCommande,
+  creerFacture, listerDossiers, listerFactures, modifierStatutPaiement, recupererCommande,
 } from "../api/commandesApi";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
@@ -24,11 +26,23 @@ import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import BoutonExport from "../components/common/BoutonExport";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDate, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 
-const LIBELLES_TYPE = { PROFORMA: "Proforma", DEFINITIVE: "Définitive" };
 const COULEUR_TEXTE_TYPE = {
   PROFORMA: "info.main",
   DEFINITIVE: "success.main",
+};
+
+// P2 : `statut_paiement` existait en base et dans les traductions, mais
+// aucune vue ne l'exposait ni ne le modifiait — un encaissement ne pouvait
+// donc jamais être constaté dans l'interface.
+const LIBELLES_PAIEMENT = { EN_ATTENTE: "En attente", PAYEE: "Payée", IMPAYEE: "Impayée" };
+
+const COULEUR_PAIEMENT = {
+  EN_ATTENTE: "warning",
+  PAYEE: "success",
+  IMPAYEE: "error",
 };
 
 function normaliser(donnees) {
@@ -36,14 +50,15 @@ function normaliser(donnees) {
 }
 
 /** Colonnes pour l'export de la LISTE (plusieurs factures). */
-function colonnesExportListe(e) {
+function colonnesExportListe(e, t, tRef, locale) {
   return [
-    e.colonne("N° Facture", "numero_facture"),
-    e.colonnePerso("Type", (f) => LIBELLES_TYPE[f.type_facture] || f.type_facture),
-    e.colonne("Dossier", "dossier_numero"),
-    e.colonne("Commande", "commande_numero"),
-    e.colonnePerso("Montant", (f) => `${Number(f.montant).toLocaleString("fr-FR")} Ar`, "right"),
-    e.colonnePerso("Date d'émission", (f) => new Date(f.date_facture).toLocaleDateString("fr-FR")),
+    e.colonne(t("facturation.colonnes.numero"), "numero_facture"),
+    e.colonnePerso(t("facturation.colonnes.type"), (f) => tRef("facturation.libellesType", f.type_facture?.toLowerCase()) || f.type_facture),
+    e.colonne(t("facturation.colonnes.dossier"), "dossier_numero"),
+    e.colonne(t("facturation.colonnes.commande"), "commande_numero"),
+    e.colonnePerso(t("facturation.colonnes.montant"), (f) => `${formaterNombre(f.montant, locale)} Ar`, "right"),
+    e.colonnePerso(t("facturation.colonnes.statutPaiement"), (f) => tRef("facturation.statutsPaiement", f.statut_paiement, LIBELLES_PAIEMENT)),
+    e.colonnePerso(t("facturation.colonnes.dateEmission"), (f) => formaterDate(f.date_facture, locale)),
   ];
 }
 
@@ -51,32 +66,34 @@ function colonnesExportListe(e) {
  * Lignes verticales pour l'export d'UNE facture :
  * colonne gauche = libellé, colonne droite = valeur.
  */
-function lignesDetailFacture(facture) {
+function lignesDetailFacture(facture, t, tRef, locale) {
   return [
-    { libelle: "N° Facture", valeur: facture.numero_facture || "—" },
+    { libelle: t("facturation.colonnes.numero"), valeur: facture.numero_facture || VALEUR_VIDE },
     {
-      libelle: "Type",
-      valeur: LIBELLES_TYPE[facture.type_facture] || facture.type_facture || "—",
+      libelle: t("facturation.colonnes.type"),
+      valeur: tRef("facturation.libellesType", facture.type_facture?.toLowerCase()) || facture.type_facture || VALEUR_VIDE,
     },
-    { libelle: "Dossier", valeur: facture.dossier_numero || "—" },
-    { libelle: "Commande", valeur: facture.commande_numero || "—" },
+    { libelle: t("facturation.colonnes.dossier"), valeur: facture.dossier_numero || VALEUR_VIDE },
+    { libelle: t("facturation.colonnes.commande"), valeur: facture.commande_numero || VALEUR_VIDE },
     {
-      libelle: "Montant",
-      valeur: `${Number(facture.montant).toLocaleString("fr-FR")} Ar`,
+      libelle: t("facturation.colonnes.montant"),
+      valeur: `${formaterNombre(facture.montant, locale)} Ar`,
     },
     {
-      libelle: "Date d'émission",
-      valeur: facture.date_facture
-        ? new Date(facture.date_facture).toLocaleDateString("fr-FR")
-        : "—",
+      libelle: t("facturation.colonnes.statutPaiement"),
+      valeur: tRef("facturation.statutsPaiement", facture.statut_paiement, LIBELLES_PAIEMENT) || VALEUR_VIDE,
+    },
+    {
+      libelle: t("facturation.colonnes.dateEmission"),
+      valeur: formaterDate(facture.date_facture, locale),
     },
   ];
 }
 
-function colonnesExportDetail(e) {
+function colonnesExportDetail(e, t) {
   return [
-    e.colonnePerso("Champ", (r) => r.libelle, "left"),
-    e.colonnePerso("Valeur", (r) => r.valeur, "left"),
+    e.colonnePerso(t("facturation.detail.champ"), (r) => r.libelle, "left"),
+    e.colonnePerso(t("facturation.detail.valeur"), (r) => r.valeur, "left"),
   ];
 }
 
@@ -90,6 +107,7 @@ function libelleDossier(d) {
 export default function FacturesListPage() {
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces, afficherErreur } = useNotifier();
+  const { t, tRef, locale } = useLangue();
   const peutEmettre = utilisateur?.role === "ADMIN" || utilisateur?.role === "AGENT_SDO";
 
   const [factures, setFactures] = useState([]);
@@ -110,12 +128,15 @@ export default function FacturesListPage() {
   const [confirmationEmission, setConfirmationEmission] = useState(false);
   const [exportEnCoursId, setExportEnCoursId] = useState(null);
   const [factureDetail, setFactureDetail] = useState(null);
+  // P2 : suivi d'encaissement — seul champ modifiable d'une facture émise.
+  const [statutPaiementCible, setStatutPaiementCible] = useState("");
+  const [paiementEnCours, setPaiementEnCours] = useState(false);
 
   const charger = () => {
     setChargement(true);
     listerFactures()
       .then((d) => setFactures(normaliser(d)))
-      .catch(() => setErreur("Impossible de charger les factures."))
+      .catch(() => setErreur(t("facturation.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -161,7 +182,7 @@ export default function FacturesListPage() {
     try {
       setDossiers(normaliser(await listerDossiers()));
     } catch {
-      setErreurEnvoi("Impossible de charger les dossiers de fabrication.");
+      setErreurEnvoi(t("facturation.erreurDossiers"));
     }
   };
 
@@ -187,11 +208,11 @@ export default function FacturesListPage() {
     setConfirmationEmission(false);
     setErreurEnvoi("");
     if (!dossierId) {
-      setErreurEnvoi("Sélectionnez le dossier de fabrication concerné.");
+      setErreurEnvoi(t("facturation.erreurSelectionDossier"));
       return;
     }
     if (!montant || Number(montant) <= 0) {
-      setErreurEnvoi("Saisissez un montant strictement positif.");
+      setErreurEnvoi(t("facturation.erreurMontant"));
       return;
     }
     setEnCours(true);
@@ -203,8 +224,8 @@ export default function FacturesListPage() {
       });
       afficherSucces(
         typeFacture === "DEFINITIVE"
-          ? `Facture définitive ${facture.numero_facture} émise. La commande est maintenant livrée.`
-          : `Facture proforma ${facture.numero_facture} émise avec succès.`
+          ? t("facturation.succesDefinitive", { numero: facture.numero_facture })
+          : t("facturation.succesProforma", { numero: facture.numero_facture })
       );
       setDialogueOuvert(false);
       charger();
@@ -217,10 +238,38 @@ export default function FacturesListPage() {
       } else if (donnees?.dossier) {
         setErreurEnvoi(Array.isArray(donnees.dossier) ? donnees.dossier[0] : donnees.dossier);
       } else {
-        setErreurEnvoi("Impossible d'émettre cette facture.");
+        setErreurEnvoi(t("facturation.erreurEmission"));
       }
     } finally {
       setEnCours(false);
+    }
+  };
+
+  const ouvrirDetail = (facture) => {
+    setFactureDetail(facture);
+    setStatutPaiementCible(facture.statut_paiement || "");
+  };
+
+  const gererEnregistrementPaiement = async () => {
+    if (!factureDetail || statutPaiementCible === factureDetail.statut_paiement) return;
+    setPaiementEnCours(true);
+    try {
+      const factureModifiee = await modifierStatutPaiement(factureDetail.id, statutPaiementCible);
+      const statut = factureModifiee.statut_paiement || statutPaiementCible;
+      setFactureDetail((courante) => (courante ? { ...courante, statut_paiement: statut } : courante));
+      setFactures((courantes) =>
+        courantes.map((f) => (f.id === factureDetail.id ? { ...f, statut_paiement: statut } : f))
+      );
+      afficherSucces(
+        t("facturation.paiement.enregistre", {
+          numero: factureDetail.numero_facture,
+          statut: tRef("facturation.statutsPaiement", statut, LIBELLES_PAIEMENT),
+        })
+      );
+    } catch {
+      afficherErreur(t("facturation.paiement.erreur"));
+    } finally {
+      setPaiementEnCours(false);
     }
   };
 
@@ -232,15 +281,15 @@ export default function FacturesListPage() {
       const numero = facture.numero_facture || facture.id;
       await e.exporterPDF({
         fichier: `Facture_${numero}_${Date.now()}.pdf`,
-        titre: `Facture ${numero}`,
-        sousTitre: `${LIBELLES_TYPE[facture.type_facture] || facture.type_facture}`,
-        meta: e.metaEdition(1, `Facture ${numero}`),
-        colonnes: colonnesExportDetail(e),
-        lignes: lignesDetailFacture(facture),
+        titre: t("facturation.export.factureTitre", { numero }),
+        sousTitre: tRef("facturation.libellesType", facture.type_facture?.toLowerCase()) || facture.type_facture,
+        meta: e.metaEdition(1, t("facturation.export.facture"), t, locale),
+        colonnes: colonnesExportDetail(e, t),
+        lignes: lignesDetailFacture(facture, t, tRef, locale),
       });
-      afficherSucces(`Facture ${numero} exportée en PDF.`);
+      afficherSucces(t("facturation.succesExportPdf", { numero }));
     } catch {
-      afficherErreur("Impossible d'exporter cette facture en PDF.");
+      afficherErreur(t("facturation.erreurExportPdf"));
     } finally {
       setExportEnCoursId(null);
     }
@@ -255,17 +304,17 @@ export default function FacturesListPage() {
       await e.exporterExcel({
         fichier: `Facture_${numero}_${Date.now()}.xlsx`,
         feuilles: [{
-          nom: "Facture",
-          titre: `Facture ${numero}`,
-          sousTitre: `${LIBELLES_TYPE[facture.type_facture] || facture.type_facture}`,
-          meta: e.metaEdition(1, `Facture ${numero}`),
-          colonnes: colonnesExportDetail(e),
-          lignes: lignesDetailFacture(facture),
+          nom: t("facturation.export.facture"),
+          titre: t("facturation.export.factureTitre", { numero }),
+          sousTitre: tRef("facturation.libellesType", facture.type_facture?.toLowerCase()) || facture.type_facture,
+          meta: e.metaEdition(1, t("facturation.export.facture"), t, locale),
+          colonnes: colonnesExportDetail(e, t),
+          lignes: lignesDetailFacture(facture, t, tRef, locale),
         }],
       });
-      afficherSucces(`Facture ${numero} exportée en Excel.`);
+      afficherSucces(t("facturation.succesExportExcel", { numero }));
     } catch {
-      afficherErreur("Impossible d'exporter cette facture en Excel.");
+      afficherErreur(t("facturation.erreurExportExcel"));
     } finally {
       setExportEnCoursId(null);
     }
@@ -275,8 +324,8 @@ export default function FacturesListPage() {
     <Box>
       <PageHeader
         icone={<ReceiptLongIcon />}
-        titre="Facturation"
-        sousTitre="Factures proforma puis définitives, rattachées aux dossiers de fabrication (RG12, RG13)."
+        titre={t("facturation.titre")}
+        sousTitre={t("facturation.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -293,7 +342,7 @@ export default function FacturesListPage() {
         <SearchField
           valeur={recherche}
           onChange={(e) => gererRecherche(e.target.value)}
-          placeholder="Rechercher par numéro de facture, dossier ou commande…"
+          placeholder={t("facturation.recherche")}
           largeur={400}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }}
         />
@@ -302,10 +351,10 @@ export default function FacturesListPage() {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Factures_${Date.now()}.pdf`,
-              titre: "Liste des factures",
-              sousTitre: recherche ? `Filtré : ${recherche}` : "",
-              meta: e.metaEdition(facturesFiltrees.length),
-              colonnes: colonnesExportListe(e),
+              titre: t("facturation.export.listeTitre"),
+              sousTitre: recherche ? t("facturation.export.filtre", { recherche }) : "",
+              meta: e.metaEdition(facturesFiltrees.length, t("facturation.export.facture"), t, locale),
+              colonnes: colonnesExportListe(e, t, tRef, locale),
               lignes: facturesFiltrees,
             });
           }}
@@ -314,16 +363,16 @@ export default function FacturesListPage() {
             await e.exporterExcel({
               fichier: `Factures_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Factures",
-                titre: "Liste des factures",
-                sousTitre: recherche ? `Filtré : ${recherche}` : "",
-                meta: e.metaEdition(facturesFiltrees.length),
-                colonnes: colonnesExportListe(e),
+                nom: t("facturation.export.nomFeuille"),
+                titre: t("facturation.export.listeTitre"),
+                sousTitre: recherche ? t("facturation.export.filtre", { recherche }) : "",
+                meta: e.metaEdition(facturesFiltrees.length, t("facturation.export.facture"), t, locale),
+                colonnes: colonnesExportListe(e, t, tRef, locale),
                 lignes: facturesFiltrees,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("facturation.exporter")}
           taille="small"
         />
         {peutEmettre && (
@@ -334,7 +383,7 @@ export default function FacturesListPage() {
             onClick={ouvrirDialogue}
             sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
           >
-            Émettre une facture
+            {t("facturation.emettre")}
           </Button>
         )}
       </Stack>
@@ -350,25 +399,28 @@ export default function FacturesListPage() {
               <TableHead>
                 <TableRow>
                   <EnTeteTriable cle="numero_facture" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    N° Facture
+                    {t("facturation.colonnes.numero")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="type_facture" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Type
+                    {t("facturation.colonnes.type")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="dossier_numero" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Dossier
+                    {t("facturation.colonnes.dossier")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="commande_numero" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Commande
+                    {t("facturation.colonnes.commande")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="montant" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Montant
+                    {t("facturation.colonnes.montant")}
+                  </EnTeteTriable>
+                  <EnTeteTriable cle="statut_paiement" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
+                    {t("facturation.colonnes.statutPaiement")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="date_facture" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Date d&apos;émission
+                    {t("facturation.colonnes.dateEmission")}
                   </EnTeteTriable>
                   <TableCell align="center" sx={{ ...STYLE_EN_TETE, width: 130 }}>
-                    Action
+                    {t("facturation.colonnes.action")}
                   </TableCell>
                 </TableRow>
               </TableHead>
@@ -392,37 +444,44 @@ export default function FacturesListPage() {
                           color: COULEUR_TEXTE_TYPE[facture.type_facture] || "text.primary",
                         }}
                       >
-                        {LIBELLES_TYPE[facture.type_facture] || facture.type_facture}
+                        {tRef("facturation.libellesType", facture.type_facture?.toLowerCase()) || facture.type_facture}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">{facture.dossier_numero}</TableCell>
                     <TableCell align="center">{facture.commande_numero}</TableCell>
                     <TableCell align="center" sx={{ fontWeight: 600 }}>
-                      {Number(facture.montant).toLocaleString("fr-FR")} Ar
+                      {`${formaterNombre(facture.montant, locale)} Ar`}
                     </TableCell>
                     <TableCell align="center">
-                      {new Date(facture.date_facture).toLocaleDateString("fr-FR")}
+                      <Chip
+                        size="small"
+                        label={tRef("facturation.statutsPaiement", facture.statut_paiement, LIBELLES_PAIEMENT) || VALEUR_VIDE}
+                        color={COULEUR_PAIEMENT[facture.statut_paiement] || "default"}
+                      />
+                    </TableCell>
+                    <TableCell align="center">
+                      {formaterDate(facture.date_facture, locale)}
                     </TableCell>
                     <TableCell align="center">
                       <Stack direction="row" spacing={0.25} justifyContent="center" alignItems="center">
-                        <Tooltip title="Voir le détail">
+                        <Tooltip title={t("facturation.tooltip.voirDetail")}>
                           <IconButton
                             size="small"
-                            onClick={() => setFactureDetail(facture)}
+                            onClick={() => ouvrirDetail(facture)}
                             sx={{ color: "primary.main" }}
-                            aria-label={`Voir le détail de ${facture.numero_facture}`}
+                            aria-label={t("facturation.tooltip.voirDetailAria", { numero: facture.numero_facture })}
                           >
                             <VisibilityOutlinedIcon sx={{ fontSize: 18 }} />
                           </IconButton>
                         </Tooltip>
-                        <Tooltip title="Exporter en PDF">
+                        <Tooltip title={t("facturation.tooltip.exporterPdf")}>
                           <span>
                             <IconButton
                               size="small"
                               onClick={() => exporterFacturePdf(facture)}
                               disabled={Boolean(exportEnCoursId)}
                               sx={{ color: "#d93025" }}
-                              aria-label={`Exporter ${facture.numero_facture} en PDF`}
+                              aria-label={t("facturation.tooltip.exporterPdfAria", { numero: facture.numero_facture })}
                             >
                               {exportEnCoursId === `${facture.id}-pdf` ? (
                                 <CircularProgress size={16} color="inherit" />
@@ -432,14 +491,14 @@ export default function FacturesListPage() {
                             </IconButton>
                           </span>
                         </Tooltip>
-                        <Tooltip title="Exporter en Excel">
+                        <Tooltip title={t("facturation.tooltip.exporterExcel")}>
                           <span>
                             <IconButton
                               size="small"
                               onClick={() => exporterFactureExcel(facture)}
                               disabled={Boolean(exportEnCoursId)}
                               sx={{ color: "#107c41" }}
-                              aria-label={`Exporter ${facture.numero_facture} en Excel`}
+                              aria-label={t("facturation.tooltip.exporterExcelAria", { numero: facture.numero_facture })}
                             >
                               {exportEnCoursId === `${facture.id}-xlsx` ? (
                                 <CircularProgress size={16} color="inherit" />
@@ -455,10 +514,10 @@ export default function FacturesListPage() {
                 ))}
                 {facturesPaginees.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 5, color: "text.secondary" }}>
+                    <TableCell colSpan={8} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche
-                        ? "Aucune facture ne correspond à votre recherche."
-                        : "Aucune facture émise pour le moment."}
+                        ? t("facturation.tableau.videRecherche")
+                        : t("facturation.tableau.vide")}
                     </TableCell>
                   </TableRow>
                 )}
@@ -485,7 +544,7 @@ export default function FacturesListPage() {
         maxWidth="xs"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          Détail de la facture
+          {t("facturation.detail.titre")}
           <IconButton onClick={() => setFactureDetail(null)} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
@@ -494,16 +553,14 @@ export default function FacturesListPage() {
           {factureDetail && (
             <Stack spacing={1.5}>
               {[
-                ["N° Facture", factureDetail.numero_facture],
-                ["Type", LIBELLES_TYPE[factureDetail.type_facture] || factureDetail.type_facture],
-                ["Dossier", factureDetail.dossier_numero],
-                ["Commande", factureDetail.commande_numero],
-                ["Montant", `${Number(factureDetail.montant).toLocaleString("fr-FR")} Ar`],
+                [t("facturation.colonnes.numero"), factureDetail.numero_facture],
+                [t("facturation.colonnes.type"), tRef("facturation.libellesType", factureDetail.type_facture?.toLowerCase()) || factureDetail.type_facture],
+                [t("facturation.colonnes.dossier"), factureDetail.dossier_numero],
+                [t("facturation.colonnes.commande"), factureDetail.commande_numero],
+                [t("facturation.colonnes.montant"), `${formaterNombre(factureDetail.montant, locale)} Ar`],
                 [
-                  "Date d'émission",
-                  factureDetail.date_facture
-                    ? new Date(factureDetail.date_facture).toLocaleDateString("fr-FR")
-                    : "—",
+                  t("facturation.colonnes.dateEmission"),
+                  formaterDate(factureDetail.date_facture, locale),
                 ],
               ].map(([libelle, valeur]) => (
                 <Box
@@ -521,10 +578,61 @@ export default function FacturesListPage() {
                     {libelle}
                   </Typography>
                   <Typography variant="body2" sx={{ fontWeight: 700, textAlign: "right" }}>
-                    {valeur || "—"}
+                    {valeur || VALEUR_VIDE}
                   </Typography>
                 </Box>
               ))}
+
+              <Divider sx={{ my: 0.5 }} />
+
+              {/* P2 : statut de paiement — seul élément modifiable d'une facture émise. */}
+              <Box>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <PaidIcon fontSize="small" sx={{ color: "text.secondary" }} />
+                  <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
+                    {t("facturation.paiement.titre")}
+                  </Typography>
+                </Stack>
+                {peutEmettre ? (
+                  <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
+                    <TextField
+                      select
+                      size="small"
+                      fullWidth
+                      label={t("facturation.colonnes.statutPaiement")}
+                      value={statutPaiementCible}
+                      onChange={(e) => setStatutPaiementCible(e.target.value)}
+                    >
+                      {Object.keys(LIBELLES_PAIEMENT).map((code) => (
+                        <MenuItem key={code} value={code}>
+                          {tRef("facturation.statutsPaiement", code, LIBELLES_PAIEMENT)}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      onClick={gererEnregistrementPaiement}
+                      disabled={paiementEnCours || statutPaiementCible === factureDetail.statut_paiement}
+                      startIcon={paiementEnCours ? <CircularProgress size={16} color="inherit" /> : <SaveOutlinedIcon />}
+                      sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
+                    >
+                      {t("facturation.paiement.enregistrer")}
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Chip
+                    size="small"
+                    sx={{ mt: 1 }}
+                    label={tRef("facturation.statutsPaiement", factureDetail.statut_paiement, LIBELLES_PAIEMENT)}
+                    color={COULEUR_PAIEMENT[factureDetail.statut_paiement] || "default"}
+                  />
+                )}
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+                  {t("facturation.paiement.helper")}
+                </Typography>
+              </Box>
+
               <Divider sx={{ my: 0.5 }} />
               <Stack direction="row" spacing={1} justifyContent="flex-end">
                 <Button
@@ -548,14 +656,14 @@ export default function FacturesListPage() {
           )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setFactureDetail(null)}>Fermer</Button>
+          <Button onClick={() => setFactureDetail(null)}>{t("facturation.detail.fermer")}</Button>
         </DialogActions>
       </Dialog>
 
       {/* Dialogue : émission — dossier avec recherche */}
       <Dialog open={dialogueOuvert} onClose={() => setDialogueOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          Émettre une facture
+          {t("facturation.emission.titre")}
           <IconButton onClick={() => setDialogueOuvert(false)} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
@@ -588,80 +696,79 @@ export default function FacturesListPage() {
               renderInput={(params) => (
                 <TextField
                   {...params}
-                  label="Dossier de fabrication"
+                  label={t("facturation.emission.dossier")}
                   required
-                  placeholder="Rechercher un dossier…"
-                  helperText="Tapez pour filtrer par n° dossier, commande ou statut"
+                  placeholder={t("facturation.emission.rechercheDossier")}
+                  helperText={t("facturation.emission.filtreDossier")}
                 />
               )}
-              noOptionsText="Aucun dossier trouvé"
+              noOptionsText={t("facturation.emission.aucunDossier")}
               fullWidth
             />
 
             <TextField
               select
-              label="Type de facture"
+              label={t("facturation.emission.typeFacture")}
               value={typeFacture}
               onChange={(e) => setTypeFacture(e.target.value)}
               fullWidth
               helperText={
                 typeFacture === "DEFINITIVE" && dossierSelectionne?.statut_production !== "TERMINE"
-                  ? "La définitive exige une production terminée (RG13)."
-                  : "La proforma précède la facture définitive (RG12)."
+                  ? t("facturation.emission.helperDefinitive")
+                  : t("facturation.emission.helperProforma")
               }
             >
-              <MenuItem value="PROFORMA">Facture proforma</MenuItem>
+              <MenuItem value="PROFORMA">{t("facturation.types.proforma")}</MenuItem>
               <MenuItem
                 value="DEFINITIVE"
                 disabled={dossierSelectionne?.statut_production !== "TERMINE"}
               >
-                Facture définitive
+                {t("facturation.types.definitive")}
               </MenuItem>
             </TextField>
             <TextField
-              label="Montant (Ar)"
+              label={t("facturation.emission.montant")}
               type="number"
               value={montant}
               onChange={(e) => setMontant(e.target.value)}
               fullWidth
               disabled={chargementDevis}
               slotProps={{ htmlInput: { min: 0 } }}
-              helperText={chargementDevis ? "Récupération du prix de vente du devis…" : undefined}
+              helperText={chargementDevis ? t("facturation.emission.chargementDevis") : undefined}
             />
             {dossierSelectionne && (
               <Alert severity="info">
-                Dossier <strong>{dossierSelectionne.numero_dossier}</strong> — statut de
-                production : <strong>{dossierSelectionne.statut_production}</strong>.
+                {t("facturation.emission.infoDossier", { numero: dossierSelectionne.numero_dossier, statut: tRef("statutsProduction", dossierSelectionne.statut_production) })}
               </Alert>
             )}
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueOuvert(false)}>Annuler</Button>
+          <Button onClick={() => setDialogueOuvert(false)}>{t("facturation.emission.annuler")}</Button>
           <Button
             variant="contained"
             onClick={() => setConfirmationEmission(true)}
             disabled={enCours || !dossierId || !montant}
             startIcon={enCours ? <CircularProgress size={16} color="inherit" /> : <AddIcon />}
           >
-            {enCours ? "Émission…" : "Émettre"}
+            {enCours ? t("facturation.emission.emissionEnCours") : t("facturation.emission.emettre")}
           </Button>
         </DialogActions>
       </Dialog>
 
       <ConfirmDialog
         ouvert={confirmationEmission}
-        titre="Émettre cette facture ?"
+        titre={t("facturation.emission.confirmerTitre")}
         icone={<ReceiptLongIcon sx={{ fontSize: 24 }} />}
         couleur={typeFacture === "DEFINITIVE" ? "success" : "primary"}
-        texteConfirmer="Émettre"
+        texteConfirmer={t("facturation.emission.emettre")}
         enCours={enCours}
         onConfirmer={gererEmission}
         onAnnuler={() => setConfirmationEmission(false)}
         message={
           typeFacture === "DEFINITIVE"
-            ? "La facture définitive clôture le dossier : la commande passera au statut « Livrée » (RG13). Cette action est définitive."
-            : "La facture proforma sera enregistrée et rattachée au dossier de fabrication sélectionné."
+            ? t("facturation.emission.messageDefinitive")
+            : t("facturation.emission.messageProforma")
         }
       />
     </Box>

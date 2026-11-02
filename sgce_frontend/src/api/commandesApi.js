@@ -2,7 +2,11 @@ import axiosClient from "./axiosClient";
 
 // --- Organismes clients ---
 export const listerOrganismes = () => axiosClient.get("/organismes/").then((r) => r.data);
+export const recupererOrganisme = (id) => axiosClient.get(`/organismes/${id}/`).then((r) => r.data);
 export const creerOrganisme = (donnees) => axiosClient.post("/organismes/", donnees).then((r) => r.data);
+export const modifierOrganisme = (id, donnees) =>
+  axiosClient.patch(`/organismes/${id}/`, donnees).then((r) => r.data);
+export const supprimerOrganisme = (id) => axiosClient.delete(`/organismes/${id}/`).then((r) => r.data);
 
 // --- Commandes ---
 // UC-14 : ?organisme=<id> pour l'historique des commandes/devis d'un client.
@@ -11,6 +15,11 @@ export const recupererCommande = (id) => axiosClient.get(`/commandes/${id}/`).th
 export const creerCommande = (donnees) => axiosClient.post("/commandes/", donnees).then((r) => r.data);
 export const modifierCommande = (id, donnees) =>
   axiosClient.patch(`/commandes/${id}/`, donnees).then((r) => r.data);
+// P2 : annulation d'une commande. Le statut `statut` restant en lecture seule
+// dans le serializer, seul ce point d'entrée l'atteint ; le serveur libère au
+// passage les quantités réservées pour cette commande (RG34).
+export const annulerCommande = (id) =>
+  axiosClient.post(`/commandes/${id}/annuler/`).then((r) => r.data);
 
 // --- Devis ---
 // GET /api/devis/ — liste (filtres : ?commande=<id>, ?valide=true|false)
@@ -48,6 +57,9 @@ export const creerMouvement = (donnees) => axiosClient.post("/mouvements/", donn
 // --- Facturation ---
 export const listerFactures = () => axiosClient.get("/factures/").then((r) => r.data);
 export const creerFacture = (donnees) => axiosClient.post("/factures/", donnees).then((r) => r.data);
+// P2 : une facture émise reste immuable, seul son statut de paiement évolue.
+export const modifierStatutPaiement = (id, statutPaiement) =>
+  axiosClient.patch(`/factures/${id}/`, { statut_paiement: statutPaiement }).then((r) => r.data);
 
 // --- Options de devis (RG33) — personnalisation sur-mesure ---
 export const listerOptionsDevis = (devisId) =>

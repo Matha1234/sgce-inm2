@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import {
-  Alert, Avatar, Box, Button, Card, CardContent, Chip, CircularProgress, Divider,
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider,
   Grid, IconButton, InputAdornment, Stack, Tab, Tabs, TextField, Tooltip, Typography,
 } from "@mui/material";
 import PhotoCameraIcon from "@mui/icons-material/PhotoCamera";
@@ -21,19 +21,23 @@ import { changerMotDePasse, mettreAJourPhotoProfil, mettreAJourProfil } from "..
 import { setUtilisateur } from "../store/authSlice";
 import { COULEURS_ROLES, LIBELLES_ROLES } from "../constants/roles";
 import PageHeader from "../components/common/PageHeader";
+import { useLangue } from "../i18n/LangueProvider";
+import { VALEUR_VIDE } from "../i18n/formatters";
+import AvatarStatut from "../components/common/AvatarStatut";
+import { urlMedia } from "../utils/media";
 
-function formaterDate(valeur) {
-  if (!valeur) return "—";
-  return new Date(valeur).toLocaleDateString("fr-FR", {
+function formaterDate(valeur, loc) {
+  if (!valeur) return VALEUR_VIDE;
+  return new Date(valeur).toLocaleDateString(loc, {
     day: "2-digit",
     month: "long",
     year: "numeric",
   });
 }
 
-function formaterDateHeure(valeur) {
-  if (!valeur) return "—";
-  return new Date(valeur).toLocaleString("fr-FR", {
+function formaterDateHeure(valeur, loc) {
+  if (!valeur) return VALEUR_VIDE;
+  return new Date(valeur).toLocaleString(loc, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -59,6 +63,7 @@ function EnTeteSection({ icone, titre, description }) {
 }
 
 export default function ParametresPage() {
+  const { t, tRef, locale } = useLangue();
   const dispatch = useDispatch();
   const { utilisateur } = useSelector((state) => state.auth);
 
@@ -99,13 +104,13 @@ export default function ParametresPage() {
     if (/[0-9]/.test(nouveauMotDePasse)) score += 1;
     if (/[^A-Za-z0-9]/.test(nouveauMotDePasse)) score += 1;
     const paliers = [
-      { seuil: 1, libelle: "Faible", couleur: "error" },
-      { seuil: 2, libelle: "Moyen", couleur: "warning" },
-      { seuil: 3, libelle: "Bon", couleur: "info" },
-      { seuil: 4, libelle: "Excellent", couleur: "success" },
+      { seuil: 1, libelle: t("parametres.forceFaible"), couleur: "error" },
+      { seuil: 2, libelle: t("parametres.forceMoyenne"), couleur: "warning" },
+      { seuil: 3, libelle: t("parametres.forceBonne"), couleur: "info" },
+      { seuil: 4, libelle: t("parametres.forceExcellent"), couleur: "success" },
     ];
     return paliers.find((p) => p.seuil === Math.max(score, 1));
-  }, [nouveauMotDePasse]);
+  }, [nouveauMotDePasse, t]);
 
   const gererEnregistrementProfil = async (evenement) => {
     evenement.preventDefault();
@@ -119,11 +124,11 @@ export default function ParametresPage() {
         telephone,
       });
       dispatch(setUtilisateur(donnees));
-      setMessageProfil({ type: "success", texte: "Profil mis à jour avec succès." });
+      setMessageProfil({ type: "success", texte: t("parametres.profilMisAJour") });
     } catch {
       setMessageProfil({
         type: "error",
-        texte: "Impossible de mettre à jour le profil. Réessayez.",
+        texte: t("parametres.profilErreur"),
       });
     } finally {
       setEnregistrementProfil(false);
@@ -139,9 +144,9 @@ export default function ParametresPage() {
     try {
       const donnees = await mettreAJourPhotoProfil(fichier);
       dispatch(setUtilisateur(donnees));
-      setMessageProfil({ type: "success", texte: "Photo de profil mise à jour." });
+      setMessageProfil({ type: "success", texte: t("parametres.photoMiseAJour") });
     } catch {
-      setMessageProfil({ type: "error", texte: "Impossible de mettre à jour la photo." });
+      setMessageProfil({ type: "error", texte: t("parametres.photoErreur") });
     } finally {
       setTeleversementPhoto(false);
     }
@@ -153,7 +158,7 @@ export default function ParametresPage() {
     if (nouveauMotDePasse !== confirmationMotDePasse) {
       setMessageMdp({
         type: "error",
-        texte: "La confirmation ne correspond pas au nouveau mot de passe.",
+        texte: t("parametres.confirmationNonCorrespondante"),
       });
       return;
     }
@@ -166,12 +171,12 @@ export default function ParametresPage() {
       setAncienMotDePasse("");
       setNouveauMotDePasse("");
       setConfirmationMotDePasse("");
-      setMessageMdp({ type: "success", texte: "Mot de passe modifié avec succès." });
+      setMessageMdp({ type: "success", texte: t("parametres.motDePasseModifie") });
     } catch (error) {
       const detail =
         error?.response?.data?.ancien_mot_de_passe ||
         error?.response?.data?.nouveau_mot_de_passe?.[0] ||
-        "Impossible de modifier le mot de passe.";
+        t("parametres.erreurModificationMotDePasse");
       setMessageMdp({
         type: "error",
         texte: Array.isArray(detail) ? detail[0] : detail,
@@ -185,8 +190,8 @@ export default function ParametresPage() {
     <Box>
       <PageHeader
         icone={<SettingsIcon />}
-        titre="Paramètres du compte"
-        sousTitre="Gérez vos informations personnelles, votre photo et la sécurité de votre compte."
+        titre={t("parametres.titre")}
+        sousTitre={t("parametres.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -198,8 +203,11 @@ export default function ParametresPage() {
           <Card sx={{ position: "sticky", top: 16, boxShadow: 1 }}>
             <CardContent sx={{ textAlign: "center", p: 3.5 }}>
               <Box sx={{ position: "relative", display: "inline-block", mb: 2 }}>
-                <Avatar
-                  src={utilisateur?.photo || undefined}
+                <AvatarStatut
+                  enLigne={Boolean(utilisateur)}
+                  src={urlMedia(utilisateur?.photo)}
+                  anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
+                  badgeSx={{ width: "16px", height: "16px", minWidth: "16px" }}
                   sx={{
                     width: 104,
                     height: 104,
@@ -210,8 +218,8 @@ export default function ParametresPage() {
                   }}
                 >
                   {(utilisateur?.first_name?.[0] || utilisateur?.username?.[0] || "?").toUpperCase()}
-                </Avatar>
-                <Tooltip title="Changer la photo de profil">
+                </AvatarStatut>
+                <Tooltip title={t("parametres.changerPhoto")}>
                   <IconButton
                     component="label"
                     disabled={televersementPhoto}
@@ -246,7 +254,7 @@ export default function ParametresPage() {
                 @{utilisateur?.username}
               </Typography>
               <Chip
-                label={LIBELLES_ROLES[utilisateur?.role] || utilisateur?.role}
+                label={tRef("roles", utilisateur?.role, LIBELLES_ROLES) || utilisateur?.role || VALEUR_VIDE}
                 size="small"
                 sx={{ bgcolor: couleurAvatar, color: "#fff", fontWeight: 500 }}
               />
@@ -287,7 +295,7 @@ export default function ParametresPage() {
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
                       Membre depuis
                     </Typography>
-                    <Typography variant="body2" noWrap>{formaterDate(utilisateur?.date_joined)}</Typography>
+                    <Typography variant="body2" noWrap>{formaterDate(utilisateur?.date_joined, locale)}</Typography>
                   </Box>
                 </Stack>
                 <Stack direction="row" spacing={1.5} alignItems="center">
@@ -296,7 +304,7 @@ export default function ParametresPage() {
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
                       Dernière connexion
                     </Typography>
-                    <Typography variant="body2" noWrap>{formaterDateHeure(utilisateur?.last_login)}</Typography>
+                    <Typography variant="body2" noWrap>{formaterDateHeure(utilisateur?.last_login, locale)}</Typography>
                   </Box>
                 </Stack>
               </Stack>
@@ -328,13 +336,13 @@ export default function ParametresPage() {
                   value="profil"
                   icon={<BadgeIcon fontSize="small" />}
                   iconPosition="start"
-                  label="Informations personnelles"
+                  label={t("parametres.informationsPersonnelles")}
                 />
                 <Tab
                   value="securite"
                   icon={<SecurityIcon fontSize="small" />}
                   iconPosition="start"
-                  label="Sécurité"
+                  label={t("parametres.securite")}
                 />
               </Tabs>
             </CardContent>
@@ -346,8 +354,8 @@ export default function ParametresPage() {
               <CardContent sx={{ p: 3.5 }}>
                 <EnTeteSection
                   icone={<BadgeIcon color="primary" fontSize="small" />}
-                  titre="Informations personnelles"
-                  description="Ces informations sont visibles par les autres utilisateurs du SGCFC-INM (annuaire, messagerie)."
+                  titre={t("parametres.informationsPersonnelles")}
+                  description={t("parametres.infosVisibles")}
                 />
                 <Divider sx={{ mb: 2.5 }} />
 
@@ -365,38 +373,38 @@ export default function ParametresPage() {
                   <Stack spacing={2.5}>
                     <Stack direction={{ xs: "column", sm: "row" }} spacing={2.5}>
                       <TextField
-                        label="Nom"
+                        label={t("parametres.nom")}
                         value={nom}
                         onChange={(e) => setNom(e.target.value)}
                         fullWidth
                       />
                       <TextField
-                        label="Prénom"
+                        label={t("parametres.prenom")}
                         value={prenom}
                         onChange={(e) => setPrenom(e.target.value)}
                         fullWidth
                       />
                     </Stack>
                     <TextField
-                      label="Identifiant"
+                      label={t("parametres.identifiant")}
                       value={utilisateur?.username || ""}
                       fullWidth
                       disabled
-                      helperText="L'identifiant ne peut pas être modifié."
+                      helperText={t('parametres.identifiantNonModifiable')}
                     />
                     <TextField
-                      label="Email"
+                      label={t("parametres.email")}
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       fullWidth
                     />
                     <TextField
-                      label="Téléphone"
+                      label={t("parametres.telephone")}
                       value={telephone}
                       onChange={(e) => setTelephone(e.target.value)}
                       fullWidth
-                      placeholder="ex. 034 12 345 67"
+                      placeholder={t("parametres.telephoneExemple")}
                     />
                     <Box sx={{ pt: 0.5 }}>
                       <Button
@@ -409,7 +417,7 @@ export default function ParametresPage() {
                         }
                         disabled={enregistrementProfil || !profilModifie}
                       >
-                        {enregistrementProfil ? "Enregistrement…" : "Enregistrer"}
+                        {enregistrementProfil ? t("commun.enregistrement") : t("commun.enregistrer")}
                       </Button>
                     </Box>
                   </Stack>
@@ -424,8 +432,8 @@ export default function ParametresPage() {
               <CardContent sx={{ p: 3.5 }}>
                 <EnTeteSection
                   icone={<SecurityIcon color="primary" fontSize="small" />}
-                  titre="Sécurité"
-                  description="Choisissez un mot de passe d'au moins 8 caractères, combinant majuscules, chiffres et symboles."
+                  titre={t("parametres.securite")}
+                  description={t("parametres.conseilMotDePasse")}
                 />
                 <Divider sx={{ mb: 2.5 }} />
 
@@ -442,7 +450,7 @@ export default function ParametresPage() {
                 <Box component="form" onSubmit={gererChangementMotDePasse}>
                   <Stack spacing={2.5} sx={{ maxWidth: 440 }}>
                     <TextField
-                      label="Mot de passe actuel"
+                      label={t("parametres.motDePasseActuel")}
                       type={voirAncien ? "text" : "password"}
                       value={ancienMotDePasse}
                       onChange={(e) => setAncienMotDePasse(e.target.value)}
@@ -452,7 +460,7 @@ export default function ParametresPage() {
                         input: {
                           endAdornment: (
                             <InputAdornment position="end">
-                              <Tooltip title={voirAncien ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                              <Tooltip title={voirAncien ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}>
                                 <IconButton
                                   type="button"
                                   size="small"
@@ -468,7 +476,7 @@ export default function ParametresPage() {
                       }}
                     />
                     <TextField
-                      label="Nouveau mot de passe"
+                      label={t("parametres.nouveauMotDePasse")}
                       type={voirNouveau ? "text" : "password"}
                       value={nouveauMotDePasse}
                       onChange={(e) => setNouveauMotDePasse(e.target.value)}
@@ -480,7 +488,7 @@ export default function ParametresPage() {
                             component="span"
                             sx={{ color: `${forceMotDePasse.couleur}.main`, fontWeight: 600 }}
                           >
-                            Robustesse : {forceMotDePasse.libelle}
+                            {t("parametres.robustesse", { libelle: forceMotDePasse.libelle })}
                           </Box>
                         ) : (
                           " "
@@ -490,7 +498,7 @@ export default function ParametresPage() {
                         input: {
                           endAdornment: (
                             <InputAdornment position="end">
-                              <Tooltip title={voirNouveau ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                              <Tooltip title={voirNouveau ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}>
                                 <IconButton
                                   type="button"
                                   size="small"
@@ -506,7 +514,7 @@ export default function ParametresPage() {
                       }}
                     />
                     <TextField
-                      label="Confirmer le nouveau mot de passe"
+                      label={t("parametres.confirmerNouveauMotDePasse")}
                       type={voirConfirmation ? "text" : "password"}
                       value={confirmationMotDePasse}
                       onChange={(e) => setConfirmationMotDePasse(e.target.value)}
@@ -515,14 +523,14 @@ export default function ParametresPage() {
                       error={Boolean(confirmationMotDePasse) && confirmationMotDePasse !== nouveauMotDePasse}
                       helperText={
                         Boolean(confirmationMotDePasse) && confirmationMotDePasse !== nouveauMotDePasse
-                          ? "Ne correspond pas au nouveau mot de passe."
+                          ? t("parametres.nonCorrespondant")
                           : " "
                       }
                       slotProps={{
                         input: {
                           endAdornment: (
                             <InputAdornment position="end">
-                              <Tooltip title={voirConfirmation ? "Masquer le mot de passe" : "Afficher le mot de passe"}>
+                              <Tooltip title={voirConfirmation ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}>
                                 <IconButton
                                   type="button"
                                   size="small"
@@ -551,7 +559,7 @@ export default function ParametresPage() {
                           !confirmationMotDePasse
                         }
                       >
-                        {enregistrementMdp ? "Modification…" : "Changer le mot de passe"}
+                        {enregistrementMdp ? t("parametres.modification") : t("parametres.changerMotDePasse")}
                       </Button>
                     </Box>
                   </Stack>

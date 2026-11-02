@@ -9,57 +9,100 @@ const axiosClient = axios.create({
   baseURL: API_BASE_URL,
 });
 
+// Routes pour lesquelles on ne tente JAMAIS un refresh (évite les boucles)
+const URLS_SANS_REFRESH = [
+  "/auth/login/",
+  "/auth/refresh/",
+  "/auth/mot-de-passe-oublie/",
+  "/auth/reinitialiser",
+  "/auth/changer-mot-de-passe/",
+];
+
+function doitIgnorerRefresh(url = "") {
+  return URLS_SANS_REFRESH.some((u) => String(url).includes(u));
+}
+
+function forcerLogin() {
+  store.dispatch(logout());
+  // Hard redirect : coupe toute requête en cours et tout état React coincé
+  if (!window.location.pathname.includes("/login")) {
+    window.location.assign("/login");
+  }
+}
+
 axiosClient.interceptors.request.use((config) => {
-  const { access } = store.getState().auth;
-  if (access) {
+  const { access, estAuthentifie } = store.getState().auth;
+  // N'envoie le Bearer que si on est censé être connecté
+  if (access && estAuthentifie) {
     config.headers.Authorization = `Bearer ${access}`;
+  } else {
+    // Évite d'envoyer un vieux token après logout
+    if (config.headers) {
+      delete config.headers.Authorization;
+    }
   }
   return config;
 });
 
-// Mutualise les rafraichissements de token concurrents : si plusieurs
-// requetes echouent en 401 en meme temps, une seule vraie requete de
-// refresh part vers le serveur, les autres attendent son resultat.
+// Un seul refresh à la fois si plusieurs 401 arrivent ensemble
 let refreshEnCours = null;
 
 axiosClient.interceptors.response.use(
   (response) => response,
   async (error) => {
     const requeteOriginale = error.config;
-    const estErreur401 = error.response && error.response.status === 401;
-    const estRequeteRefresh = requeteOriginale?.url?.includes("/auth/refresh/");
+    const statut = error.response?.status;
+    const estErreur401 = statut === 401;
 
-    if (estErreur401 && !requeteOriginale._retry && !estRequeteRefresh) {
-      requeteOriginale._retry = true;
-      const { refresh } = store.getState().auth;
-
-      if (!refresh) {
-        store.dispatch(logout());
-        return Promise.reject(error);
-      }
-
-      try {
-        if (!refreshEnCours) {
-          refreshEnCours = axios
-            .post(`${API_BASE_URL}/auth/refresh/`, { refresh })
-            .then((res) => {
-              store.dispatch(setTokens({ access: res.data.access }));
-              return res.data.access;
-            })
-            .finally(() => {
-              refreshEnCours = null;
-            });
-        }
-        const nouveauAccess = await refreshEnCours;
-        requeteOriginale.headers.Authorization = `Bearer ${nouveauAccess}`;
-        return axiosClient(requeteOriginale);
-      } catch (erreurRefresh) {
-        store.dispatch(logout());
-        return Promise.reject(erreurRefresh);
-      }
+    if (!requeteOriginale || !estErreur401) {
+      return Promise.reject(error);
     }
 
-    return Promise.reject(error);
+    // Login / refresh / reset MDP : jamais de retry + refresh
+    if (doitIgnorerRefresh(requeteOriginale.url)) {
+      return Promise.reject(error);
+    }
+
+    // Déjà retentée une fois → stop
+    if (requeteOriginale._retry) {
+      forcerLogin();
+      return Promise.reject(error);
+    }
+
+    requeteOriginale._retry = true;
+    const { refresh, estAuthentifie } = store.getState().auth;
+
+    // Pas de refresh ou déjà déconnecté → sortie propre
+    if (!refresh || !estAuthentifie) {
+      forcerLogin();
+      return Promise.reject(error);
+    }
+
+    try {
+      if (!refreshEnCours) {
+        refreshEnCours = axios
+          .post(`${API_BASE_URL}/auth/refresh/`, { refresh })
+          .then((res) => {
+            const access = res.data.access;
+            store.dispatch(setTokens({ access }));
+            return access;
+          })
+          .catch((err) => {
+            forcerLogin();
+            throw err;
+          })
+          .finally(() => {
+            refreshEnCours = null;
+          });
+      }
+
+      const nouveauAccess = await refreshEnCours;
+      requeteOriginale.headers = requeteOriginale.headers || {};
+      requeteOriginale.headers.Authorization = `Bearer ${nouveauAccess}`;
+      return axiosClient(requeteOriginale);
+    } catch (erreurRefresh) {
+      return Promise.reject(erreurRefresh);
+    }
   }
 );
 

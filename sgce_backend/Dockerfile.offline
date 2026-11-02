@@ -1,0 +1,13 @@
+# Build « hors ligne » : réutilise l'image backend existante, qui contient déjà
+# toutes les dépendances Python installées (mêmes requirements). Seul le code
+# de l'application est remplacé. Utile quand le réseau est indisponible.
+FROM sgce-inm/backend:1.0
+
+WORKDIR /app
+
+# Remplace le code par la version courante du dépôt.
+COPY . .
+
+RUN chmod +x /app/entrypoint.sh
+
+ENTRYPOINT ["/app/entrypoint.sh"]

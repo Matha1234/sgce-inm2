@@ -13,6 +13,8 @@ import { alpha } from "@mui/material/styles";
 
 import { listerControles, recupererTableauBordRentabilite } from "../api/controleApi";
 import { LIBELLES_RESULTAT_CONTROLE } from "../constants/roles";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDate, formaterNombre } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
 import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
 import PaginationBar from "../components/common/PaginationBar";
@@ -163,6 +165,7 @@ function Panneau({ titre, sousTitre, children }) {
 export default function ControlesListPage() {
   const { utilisateur } = useSelector((state) => state.auth);
   const estAdmin = utilisateur?.role === "ADMIN";
+  const { t, tRef, locale } = useLangue();
 
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
@@ -187,13 +190,13 @@ export default function ControlesListPage() {
           setIndicateurs(null);
         }
       } catch {
-        setErreur("Impossible de charger les données de rentabilité.");
+        setErreur(t("controles.erreurChargement"));
       } finally {
         setChargement(false);
       }
     }
     charger();
-  }, [estAdmin]);
+  }, [estAdmin, t]);
 
   const { cleTri, directionTri, gererTri, donneesTriees: controlesTries } = useTriTableau(controles);
 
@@ -210,24 +213,24 @@ export default function ControlesListPage() {
   const rentabiliteSegments = useMemo(() => {
     if (!indicateurs) return [];
     return [
-      ["SOUS_MARGE", "Sous-marge", indicateurs.nombre_sous_marge],
-      ["DANS_LA_NORME", "Dans la norme", indicateurs.nombre_dans_la_norme],
-      ["SUR_MARGE", "Sur-marge", indicateurs.nombre_sur_marge],
+      ["SOUS_MARGE", indicateurs.nombre_sous_marge],
+      ["DANS_LA_NORME", indicateurs.nombre_dans_la_norme],
+      ["SUR_MARGE", indicateurs.nombre_sur_marge],
     ]
-      .filter((x) => x[2] > 0)
-      .map(([code, label, value]) => ({
-        label,
+      .filter((x) => x[1] > 0)
+      .map(([code, value]) => ({
+        label: tRef("resultatsControle", code, LIBELLES_RESULTAT_CONTROLE),
         value,
         couleur: MARGE_HEX[code],
       }));
-  }, [indicateurs]);
+  }, [indicateurs, tRef]);
 
   if (chargement) {
     return (
       <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, mt: 12 }}>
         <CircularProgress />
         <Typography variant="body2" color="text.secondary">
-          Chargement des contrôles de prix de revient…
+          {t("controles.chargement")}
         </Typography>
       </Box>
     );
@@ -237,8 +240,8 @@ export default function ControlesListPage() {
     <Box>
       <PageHeader
         icone={<AssessmentIcon />}
-        titre="Rentabilité"
-        sousTitre="Contrôle du prix de revient à la clôture et analyse de rentabilité (UC-06, UC-09, RG23-RG24, RG28)."
+        titre={t("controles.titre")}
+        sousTitre={t("controles.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -252,28 +255,28 @@ export default function ControlesListPage() {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Rentabilite_${Date.now()}.pdf`,
-              titre: "Rapport de rentabilité",
-              sousTitre: "Contrôle du prix de revient à la clôture (UC-06, RG23-RG24, RG28)",
-              meta: e.metaEdition(controles.length),
+              titre: t("controles.export.titre"),
+              sousTitre: t("controles.export.sousTitre"),
+              meta: e.metaEdition(controles.length, t("controles.export.document"), t, locale),
               colonnes: [
-                e.colonne("Dossier", "dossier_numero"),
-                e.colonne("Atelier", "atelier_nom"),
-                e.colonnePerso("Composant", (c) =>
-                  c.composant_designation ? `C${c.composant_ordre} · ${c.composant_designation}` : "Global"
+                e.colonne(t("controles.colonnes.dossier"), "dossier_numero"),
+                e.colonne(t("controles.colonnes.atelier"), "atelier_nom"),
+                e.colonnePerso(t("controles.colonnes.composant"), (c) =>
+                  c.composant_designation ? `C${c.composant_ordre} · ${c.composant_designation}` : t("controles.global")
                 ),
-                e.colonnePerso("Coût réel", (c) =>
-                  `${Number(c.cout_reel_total).toLocaleString("fr-FR")} Ar`, "right"
+                e.colonnePerso(t("controles.colonnes.coutReel"), (c) =>
+                  `${formaterNombre(c.cout_reel_total, locale)} Ar`, "right"
                 ),
-                e.colonnePerso("Écart", (c) =>
+                e.colonnePerso(t("controles.colonnes.ecart"), (c) =>
                   c.ecart_prix_revient != null
-                    ? `${Number(c.ecart_prix_revient).toLocaleString("fr-FR")} Ar`
+                    ? `${formaterNombre(c.ecart_prix_revient, locale)} Ar`
                     : "",
                   "right"
                 ),
-                e.colonnePerso("Marge %", (c) => `${c.marge_reelle_pourcentage}%`, "right"),
-                e.colonnePerso("Résultat", (c) => LIBELLES_RESULTAT_CONTROLE[c.resultat] || c.resultat),
-                e.colonnePerso("Écart significatif", (c) => (c.ecart_significatif ? "Significatif" : "")),
-                e.colonnePerso("Date", (c) => new Date(c.date_controle).toLocaleDateString("fr-FR")),
+                e.colonnePerso(t("controles.colonnes.margePct"), (c) => `${c.marge_reelle_pourcentage}%`, "right"),
+                e.colonnePerso(t("controles.colonnes.resultat"), (c) => tRef("resultatsControle", c.resultat, LIBELLES_RESULTAT_CONTROLE)),
+                e.colonnePerso(t("controles.colonnes.ecartSignificatif"), (c) => (c.ecart_significatif ? t("controles.significatif") : "")),
+                e.colonnePerso(t("controles.colonnes.date"), (c) => formaterDate(c.date_controle, locale)),
               ],
               lignes: controles,
             });
@@ -283,32 +286,32 @@ export default function ControlesListPage() {
             await e.exporterExcel({
               fichier: `Rentabilite_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Contrôles",
-                titre: "Fiches de contrôle du prix de revient",
-                meta: e.metaEdition(controles.length),
+                nom: t("controles.export.feuille"),
+                titre: t("controles.export.ficheTitre"),
+                meta: e.metaEdition(controles.length, t("controles.export.document"), t, locale),
                 colonnes: [
-                  e.colonne("Dossier", "dossier_numero"),
-                  e.colonne("Atelier", "atelier_nom"),
-                  e.colonnePerso("Composant", (c) =>
-                    c.composant_designation ? `C${c.composant_ordre} · ${c.composant_designation}` : "Global"
+                  e.colonne(t("controles.colonnes.dossier"), "dossier_numero"),
+                  e.colonne(t("controles.colonnes.atelier"), "atelier_nom"),
+                  e.colonnePerso(t("controles.colonnes.composant"), (c) =>
+                    c.composant_designation ? `C${c.composant_ordre} · ${c.composant_designation}` : t("controles.global")
                   ),
-                  e.colonnePerso("Coût réel (Ar)", (c) => Number(c.cout_reel_total).toLocaleString("fr-FR"), "right"),
-                  e.colonnePerso("Écart (Ar)", (c) =>
+                  e.colonnePerso(t("controles.colonnes.coutReelAr"), (c) => formaterNombre(c.cout_reel_total, locale), "right"),
+                  e.colonnePerso(t("controles.colonnes.ecartAr"), (c) =>
                     c.ecart_prix_revient != null
-                      ? Number(c.ecart_prix_revient).toLocaleString("fr-FR")
+                      ? formaterNombre(c.ecart_prix_revient, locale)
                       : "",
                     "right"
                   ),
-                  e.colonnePerso("Marge %", (c) => String(c.marge_reelle_pourcentage), "right"),
-                  e.colonnePerso("Résultat", (c) => LIBELLES_RESULTAT_CONTROLE[c.resultat] || c.resultat),
-                  e.colonnePerso("Écart significatif", (c) => (c.ecart_significatif ? "Significatif" : "")),
-                  e.colonnePerso("Date", (c) => new Date(c.date_controle).toLocaleDateString("fr-FR")),
+                  e.colonnePerso(t("controles.colonnes.margePct"), (c) => String(c.marge_reelle_pourcentage), "right"),
+                  e.colonnePerso(t("controles.colonnes.resultat"), (c) => tRef("resultatsControle", c.resultat, LIBELLES_RESULTAT_CONTROLE)),
+                  e.colonnePerso(t("controles.colonnes.ecartSignificatif"), (c) => (c.ecart_significatif ? t("controles.significatif") : "")),
+                  e.colonnePerso(t("controles.colonnes.date"), (c) => formaterDate(c.date_controle, locale)),
                 ],
                 lignes: controles,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
         />
       </Box>
@@ -320,9 +323,9 @@ export default function ControlesListPage() {
             <Grid size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: "flex" }}>
               <Box sx={{ width: "100%" }}>
                 <CarteIndicateur
-                  titre="Marge moyenne"
+                  titre={t("dashboard.indicateurs.margeMoyenne")}
                   valeur={`${indicateurs.marge_moyenne_pourcentage ?? 0}%`}
-                  sousTitre={`${indicateurs.nombre_controles ?? 0} contrôles`}
+                  sousTitre={t("dashboard.sousTitres.controles", { n: indicateurs.nombre_controles ?? 0 })}
                   couleur="#1565c0"
                   icone={<TrendingUpIcon fontSize="small" />}
                 />
@@ -331,9 +334,9 @@ export default function ControlesListPage() {
             <Grid size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: "flex" }}>
               <Box sx={{ width: "100%" }}>
                 <CarteIndicateur
-                  titre="Écarts significatifs"
+                  titre={t("dashboard.indicateurs.ecartsSignificatifs")}
                   valeur={indicateurs.nombre_ecarts_significatifs ?? 0}
-                  sousTitre={`sur ${indicateurs.nombre_controles ?? 0} fiches`}
+                  sousTitre={t("dashboard.sousTitres.surFiches", { n: indicateurs.nombre_controles ?? 0 })}
                   couleur={
                     indicateurs.nombre_ecarts_significatifs ? "#d32f2f" : "#2e7d32"
                   }
@@ -344,9 +347,9 @@ export default function ControlesListPage() {
             <Grid size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: "flex" }}>
               <Box sx={{ width: "100%" }}>
                 <CarteIndicateur
-                  titre="Contrôles réalisés"
+                  titre={t("dashboard.indicateurs.controlesRealises")}
                   valeur={indicateurs.nombre_controles ?? 0}
-                  sousTitre="fiches analysées"
+                  sousTitre={t("dashboard.sousTitres.fichesAnalysees")}
                   couleur="#6a1b9a"
                   icone={<AssessmentIcon fontSize="small" />}
                 />
@@ -358,8 +361,8 @@ export default function ControlesListPage() {
             <Grid container spacing={1.5} alignItems="stretch">
               <Grid size={{ xs: 12, md: 6 }} sx={{ display: "flex" }}>
                 <Box sx={{ width: "100%" }}>
-                  <Panneau titre="Résultats de contrôle" sousTitre="Répartition des marges">
-                    <CarteDonutLegende titre="Résultats" segments={rentabiliteSegments} />
+                  <Panneau titre={t("dashboard.panneaux.resultatsControle")} sousTitre={t("dashboard.panneaux.repartitionMarges")}>
+                    <CarteDonutLegende titre={t("dashboard.donutTitres.resultats")} segments={rentabiliteSegments} />
                   </Panneau>
                 </Box>
               </Grid>
@@ -384,9 +387,9 @@ export default function ControlesListPage() {
         >
           <FactCheckIcon color="primary" fontSize="small" />
           <Typography variant="h6" sx={{ fontWeight: 700, fontSize: 15 }}>
-            Fiches de contrôle
+            {t("controles.fichesTitre")}
           </Typography>
-          <Chip label={`${controles.length} fiche(s)`} size="small" variant="outlined" />
+          <Chip label={t("controles.fichesNombre", { n: controles.length, s: controles.length > 1 ? "s" : "" })} size="small" variant="outlined" />
         </Stack>
 
         <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
@@ -394,28 +397,28 @@ export default function ControlesListPage() {
             <TableHead>
               <TableRow>
                 <EnTeteTriable cle="dossier_numero" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Dossier
+                  {t("controles.colonnes.dossier")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="atelier_nom" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Atelier
+                  {t("controles.colonnes.atelier")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="composant_ordre" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Composant
+                  {t("controles.colonnes.composant")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="cout_reel_total" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Coût réel
+                  {t("controles.colonnes.coutReel")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="marge_reelle_pourcentage" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Marge réelle
+                  {t("controles.colonnes.margeReelle")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="resultat" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Résultat
+                  {t("controles.colonnes.resultat")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="ecart_significatif" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Écart
+                  {t("controles.colonnes.ecart")}
                 </EnTeteTriable>
                 <EnTeteTriable cle="date_controle" align="center" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                  Date
+                  {t("controles.colonnes.date")}
                 </EnTeteTriable>
               </TableRow>
             </TableHead>
@@ -433,13 +436,13 @@ export default function ControlesListPage() {
                   <TableCell align="center">
                     {controle.composant_designation
                       ? `C${controle.composant_ordre} · ${controle.composant_designation}`
-                      : "Global"}
+                      : t("controles.global")}
                   </TableCell>
                   <TableCell align="center">
-                    {Number(controle.cout_reel_total).toLocaleString("fr-FR")} Ar
+                    {formaterNombre(controle.cout_reel_total, locale)} Ar
                     {controle.prix_revient_estime != null && (
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                        Estimé : {Number(controle.prix_revient_estime).toLocaleString("fr-FR")} Ar
+                        {t("controles.estime", { montant: formaterNombre(controle.prix_revient_estime, locale) })}
                       </Typography>
                     )}
                   </TableCell>
@@ -456,7 +459,7 @@ export default function ControlesListPage() {
                         color: COULEUR_TEXTE_RESULTAT[controle.resultat] || "text.primary",
                       }}
                     >
-                      {LIBELLES_RESULTAT_CONTROLE[controle.resultat] || controle.resultat}
+                      {tRef("resultatsControle", controle.resultat, LIBELLES_RESULTAT_CONTROLE)}
                     </Typography>
                   </TableCell>
 
@@ -464,7 +467,7 @@ export default function ControlesListPage() {
                   <TableCell align="center">
                     {controle.ecart_prix_revient != null && (
                       <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {Number(controle.ecart_prix_revient).toLocaleString("fr-FR")} Ar
+                        {formaterNombre(controle.ecart_prix_revient, locale)} Ar
                       </Typography>
                     )}
                     {controle.ecart_significatif && (
@@ -477,20 +480,20 @@ export default function ControlesListPage() {
                           mt: 0.25,
                         }}
                       >
-                        Significatif
+                        {t("controles.significatif")}
                       </Typography>
                     )}
                   </TableCell>
 
                   <TableCell align="center">
-                    {new Date(controle.date_controle).toLocaleDateString("fr-FR")}
+                    {formaterDate(controle.date_controle, locale)}
                   </TableCell>
                 </TableRow>
               ))}
               {controles.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={8} align="center" sx={{ py: 5, color: "text.secondary" }}>
-                    Aucun contrôle de prix de revient enregistré pour le moment.
+                    {t("controles.aucunControle")}
                   </TableCell>
                 </TableRow>
               )}

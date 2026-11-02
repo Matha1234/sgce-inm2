@@ -212,6 +212,16 @@ def _notifier_mouvement_stock(sender, instance, created, **kwargs):
     type_mouvement = instance.type_mouvement
     quantite = instance.quantite
 
+    # P2 : pour une SORTIE, seule la part hors reservation consomme le stock
+    # disponible — la part couverte par la reservation du dossier en avait deja
+    # ete retranchee a la reservation. MouvementStock.save() expose cette part ;
+    # sans elle, le signal simulait une baisse plus forte que la realite et
+    # considerait que l'article etait deja en alerte : l'avertissement de
+    # reapprovisionnement ne partait donc jamais dans ce cas de figure.
+    quantite_impute_disponible = quantite
+    if hasattr(instance, "_quantite_hors_reservation"):
+        quantite_impute_disponible = instance._quantite_hors_reservation
+
     def _apres_commit():
         try:
             article = Article.objects.get(pk=article_id)
@@ -227,6 +237,7 @@ def _notifier_mouvement_stock(sender, instance, created, **kwargs):
             MouvementStock.TypeMouvement.ENTREE: "Entrée",
             MouvementStock.TypeMouvement.SORTIE: "Sortie",
             MouvementStock.TypeMouvement.RESERVATION: "Réservation",
+            MouvementStock.TypeMouvement.LIBERATION: "Libération",
         }
         libelle = libelles_type.get(type_mouvement, type_mouvement)
         message_mouvement = (
@@ -267,8 +278,12 @@ def _notifier_mouvement_stock(sender, instance, created, **kwargs):
         if type_mouvement == MouvementStock.TypeMouvement.RESERVATION:
             disponible_avant = disponible_apres + quantite
         elif type_mouvement == MouvementStock.TypeMouvement.SORTIE:
-            disponible_avant = disponible_apres + quantite
-        elif type_mouvement == MouvementStock.TypeMouvement.ENTREE:
+            disponible_avant = disponible_apres + quantite_impute_disponible
+        elif type_mouvement in (
+            MouvementStock.TypeMouvement.ENTREE,
+            MouvementStock.TypeMouvement.LIBERATION,
+        ):
+            # Entree comme liberation : le disponible a augmentee d'autant.
             disponible_avant = disponible_apres - quantite
         else:
             disponible_avant = disponible_apres

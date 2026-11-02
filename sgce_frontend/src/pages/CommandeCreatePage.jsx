@@ -4,16 +4,18 @@ import AddIcon from "@mui/icons-material/Add";
 
 import NouvelleCommandeForm from "../components/commandes/NouvelleCommandeForm";
 import PageHeader from "../components/common/PageHeader";
+import { useLangue } from "../i18n/LangueProvider";
 
 export default function CommandeCreatePage() {
   const navigate = useNavigate();
+  const { t } = useLangue();
 
   return (
     <Box sx={{ maxWidth: 640 }}>
       <PageHeader
         icone={<AddIcon />}
-        titre="Nouvelle commande"
-        sousTitre="Enregistrement d'une demande client, puis estimation du devis (UC-01, UC-02)."
+        titre={t("commandes.nouvelleCommande")}
+        sousTitre={t("commandes.creerSousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"

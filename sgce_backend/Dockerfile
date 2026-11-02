@@ -10,6 +10,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
+# Réseau parfois instable sur le poste cible : allonge le délai de lecture et
+# le nombre de tentatives de pip pour éviter les échecs de téléchargement.
+ENV PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=10
+
 # Installer les dépendances Python d'abord (cache Docker efficace)
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \

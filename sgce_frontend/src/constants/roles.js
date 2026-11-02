@@ -54,6 +54,12 @@ export const LIBELLES_STATUT_ETAPE = {
   TERMINEE: "Terminée",
 };
 
+export const LIBELLES_STATUT_EXECUTION = {
+  PLANIFIEE: "Planifiée",
+  EN_COURS: "En cours",
+  EXECUTEE: "Exécutée",
+};
+
 export const LIBELLES_RESULTAT_CONTROLE = {
   SOUS_MARGE: "Sous-marge (déficitaire)",
   DANS_LA_NORME: "Dans la norme",

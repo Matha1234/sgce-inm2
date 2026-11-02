@@ -18,20 +18,14 @@ import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import BoutonExport from "../components/common/BoutonExport";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDate } from "../i18n/formatters";
 
 const COULEUR_TEXTE_STATUT_PRODUCTION = {
   CREE: "text.secondary",
   EN_COURS: "warning.main",
   TERMINE: "success.main",
 };
-
-const OPTIONS_STATUT = [
-  { code: "", libelle: "Tous" },
-  { code: "CREE", libelle: "Créé" },
-  { code: "EN_COURS", libelle: "En cours" },
-  { code: "TERMINE", libelle: "Terminé" },
-];
-const LIBELLE_STATUT = Object.fromEntries(OPTIONS_STATUT.map((o) => [o.code, o.libelle]));
 
 function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees.results || [];
@@ -46,10 +40,23 @@ export default function DossiersListPage() {
   const [page, setPage] = useState(0);
   const [surPage, setSurPage] = useState(5);
 
+  const { t, tRef, locale } = useLangue();
+
+  const OPTIONS_STATUT = useMemo(() => [
+    { code: "", libelle: t("commun.tous") },
+    { code: "CREE", libelle: t("statutsProduction.CREE") },
+    { code: "EN_COURS", libelle: t("statutsProduction.EN_COURS") },
+    { code: "TERMINE", libelle: t("statutsProduction.TERMINE") },
+  ], [t]);
+
+  const LIBELLE_STATUT = useMemo(() =>
+    Object.fromEntries(OPTIONS_STATUT.map((o) => [o.code, o.libelle])),
+    [OPTIONS_STATUT]);
+
   useEffect(() => {
     listerDossiers()
       .then((d) => setDossiers(normaliser(d)))
-      .catch(() => setErreur("Impossible de charger les dossiers de fabrication."))
+      .catch(() => setErreur(t("production.erreurChargement")))
       .finally(() => setChargement(false));
   }, []);
 
@@ -91,8 +98,8 @@ export default function DossiersListPage() {
     <Box>
       <PageHeader
         icone={<PrecisionManufacturingIcon />}
-        titre="Production"
-        sousTitre="Dossiers de fabrication affectés aux ateliers SPA et SPB (RG5, RG6)."
+        titre={t("production.titre")}
+        sousTitre={t("production.sousTitre")}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -109,14 +116,14 @@ export default function DossiersListPage() {
         <SearchField
           valeur={recherche}
           onChange={(e) => gererRecherche(e.target.value)}
-          placeholder="Rechercher par n° de dossier, commande ou atelier…"
+          placeholder={t("production.recherche")}
           largeur={400}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }}
         />
         <TextField
           select
           size="small"
-          label="Statut"
+          label={t("production.statut")}
           value={filtreStatut}
           onChange={(e) => { setFiltreStatut(e.target.value); setPage(0); }}
           sx={{ minWidth: 200, flexShrink: 0, "& .MuiInputBase-root": { fontSize: 13 } }}
@@ -124,7 +131,7 @@ export default function DossiersListPage() {
             select: {
               renderValue: (v) => (
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  {LIBELLE_STATUT[v] || "Tous"}
+                  {LIBELLE_STATUT[v] || t("commun.tous")}
                 </Typography>
               ),
             },
@@ -144,19 +151,19 @@ export default function DossiersListPage() {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Dossiers_${Date.now()}.pdf`,
-              titre: "Liste des dossiers de fabrication",
+              titre: t("production.listeTitre"),
               sousTitre: recherche
-                ? `Filtré : ${recherche}`
+                ? t("production.filtre", { recherche })
                 : filtreStatut
-                  ? `Statut : ${LIBELLES_STATUT_PRODUCTION[filtreStatut]}`
+                  ? t("production.statutFiltre", { statut: tRef("statutsProduction", filtreStatut, LIBELLES_STATUT_PRODUCTION) })
                   : "",
-              meta: e.metaEdition(dossiersFiltres.length),
+              meta: e.metaEdition(dossiersFiltres.length, t("production.document"), t, locale),
               colonnes: [
-                e.colonne("N° Dossier", "numero_dossier"),
-                e.colonne("Commande", "commande_numero"),
-                e.colonne("Atelier", "atelier_nom", "left"),
-                e.colonnePerso("Statut", (d) => LIBELLES_STATUT_PRODUCTION[d.statut_production] || d.statut_production),
-                e.colonnePerso("Créé le", (d) => new Date(d.date_creation).toLocaleDateString("fr-FR")),
+                e.colonne(t("production.colonnes.numero"), "numero_dossier"),
+                e.colonne(t("production.colonnes.commande"), "commande_numero"),
+                e.colonne(t("production.colonnes.atelier"), "atelier_nom", "left"),
+                e.colonnePerso(t("production.colonnes.statut"), (d) => tRef("statutsProduction", d.statut_production, LIBELLES_STATUT_PRODUCTION)),
+                e.colonnePerso(t("production.colonnes.creeLe"), (d) => formaterDate(d.date_creation, locale)),
               ],
               lignes: dossiersFiltres,
             });
@@ -166,26 +173,26 @@ export default function DossiersListPage() {
             await e.exporterExcel({
               fichier: `Dossiers_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Dossiers",
-                titre: "Liste des dossiers de fabrication",
+                nom: t("production.nomFeuille"),
+                titre: t("production.listeTitre"),
                 sousTitre: recherche
-                  ? `Filtré : ${recherche}`
+                  ? t("production.filtre", { recherche })
                   : filtreStatut
-                    ? `Statut : ${LIBELLES_STATUT_PRODUCTION[filtreStatut]}`
+                    ? t("production.statutFiltre", { statut: tRef("statutsProduction", filtreStatut, LIBELLES_STATUT_PRODUCTION) })
                     : "",
-                meta: e.metaEdition(dossiersFiltres.length),
+                meta: e.metaEdition(dossiersFiltres.length, t("production.document"), t, locale),
                 colonnes: [
-                  e.colonne("N° Dossier", "numero_dossier"),
-                  e.colonne("Commande", "commande_numero"),
-                  e.colonne("Atelier", "atelier_nom", "left"),
-                  e.colonnePerso("Statut", (d) => LIBELLES_STATUT_PRODUCTION[d.statut_production] || d.statut_production),
-                  e.colonnePerso("Créé le", (d) => new Date(d.date_creation).toLocaleDateString("fr-FR")),
+                  e.colonne(t("production.colonnes.numero"), "numero_dossier"),
+                  e.colonne(t("production.colonnes.commande"), "commande_numero"),
+                  e.colonne(t("production.colonnes.atelier"), "atelier_nom", "left"),
+                  e.colonnePerso(t("production.colonnes.statut"), (d) => tRef("statutsProduction", d.statut_production, LIBELLES_STATUT_PRODUCTION)),
+                  e.colonnePerso(t("production.colonnes.creeLe"), (d) => formaterDate(d.date_creation, locale)),
                 ],
                 lignes: dossiersFiltres,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("production.exporter")}
           taille="small"
         />
       </Stack>
@@ -201,21 +208,21 @@ export default function DossiersListPage() {
               <TableHead>
                 <TableRow>
                   <EnTeteTriable cle="numero_dossier" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    N° Dossier
+                    {t("production.colonnes.numero")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="commande_numero" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Commande
+                    {t("production.colonnes.commande")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="atelier_nom" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Atelier
+                    {t("production.colonnes.atelier")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="statut_production" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Statut
+                    {t("production.colonnes.statut")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="date_creation" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Créé le
+                    {t("production.colonnes.creeLe")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>Action</TableCell>
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("production.colonnes.action")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -240,14 +247,14 @@ export default function DossiersListPage() {
                           color: COULEUR_TEXTE_STATUT_PRODUCTION[dossier.statut_production] || "text.primary",
                         }}
                       >
-                        {LIBELLES_STATUT_PRODUCTION[dossier.statut_production] || dossier.statut_production}
+                        {tRef("statutsProduction", dossier.statut_production, LIBELLES_STATUT_PRODUCTION)}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
-                      {new Date(dossier.date_creation).toLocaleDateString("fr-FR")}
+                      {formaterDate(dossier.date_creation, locale)}
                     </TableCell>
                     <TableCell align="center">
-                      <Tooltip title="Voir le dossier">
+                      <Tooltip title={t("production.tooltipVoir")}>
                         <IconButton
                           size="small"
                           component={Link}
@@ -267,8 +274,8 @@ export default function DossiersListPage() {
                   <TableRow>
                     <TableCell colSpan={6} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreStatut
-                        ? "Aucun dossier ne correspond à vos filtres."
-                        : "Aucun dossier de fabrication pour le moment."}
+                        ? t("production.videFiltres")
+                        : t("production.vide")}
                     </TableCell>
                   </TableRow>
                 )}

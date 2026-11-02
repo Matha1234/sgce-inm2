@@ -5,6 +5,7 @@ from .views import (
     ArticleListCreateView,
     AtelierListView,
     CommandeDetailView,
+    CommandeAnnulerView,
     CommandeListCreateView,
     DevisDetailView,
     DevisListCreateView,
@@ -21,14 +22,17 @@ from .views import (
     MouvementStockListCreateView,
     OptionDevisDetailView,
     OptionDevisListCreateView,
+    OrganismeClientDetailView,
     OrganismeClientListCreateView,
 )
 
 urlpatterns = [
     path("organismes/", OrganismeClientListCreateView.as_view(), name="organismes-list"),
+    path("organismes/<int:pk>/", OrganismeClientDetailView.as_view(), name="organismes-detail"),
 
     path("commandes/", CommandeListCreateView.as_view(), name="commandes-list"),
     path("commandes/<int:pk>/", CommandeDetailView.as_view(), name="commandes-detail"),
+    path("commandes/<int:pk>/annuler/", CommandeAnnulerView.as_view(), name="commandes-annuler"),
 
     # Liste + création devis (Sprint A)
     path("devis/", DevisListCreateView.as_view(), name="devis-list-create"),

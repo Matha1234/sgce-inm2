@@ -8,10 +8,32 @@ from .services import (
 )
 
 
+class ChampPhotoRelative(serializers.ImageField):
+    """Champ photo qui renvoie toujours un chemin relatif (/media/...).
+
+    DRF renvoie par défaut une URL absolue construite à partir de l'hôte de la
+    requête (localhost, 127.0.0.1, IP du réseau…). Cette URL devient incorrecte
+    dès que l'on change d'adresse ou que la page est servie en HTTPS : les
+    photos ne s'affichent plus. Un chemin relatif est résolu par le navigateur
+    sur l'origine de la page, ce qui fonctionne dans tous les cas (Nginx en
+    production, proxy Vite en développement).
+    """
+
+    def to_representation(self, value):
+        if not value:
+            return None
+        try:
+            return value.url
+        except ValueError:  # fichier absent du stockage
+            return None
+
+
 class UtilisateurSerializer(serializers.ModelSerializer):
     """Profil /api/auth/me/ (GET + PATCH)."""
 
     role_display = serializers.CharField(source="get_role_display", read_only=True)
+    est_en_ligne = serializers.BooleanField(read_only=True)
+    photo = ChampPhotoRelative(required=False, allow_null=True)
 
     class Meta:
         model = Utilisateur
@@ -28,6 +50,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "date_joined",
             "last_login",
             "photo",
+            "est_en_ligne",
         ]
         read_only_fields = [
             "id",
@@ -37,6 +60,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "role_display",
             "role",
             "is_active",
+            "est_en_ligne",
         ]
 
 
@@ -64,6 +88,8 @@ class UtilisateurAdminSerializer(serializers.ModelSerializer):
         write_only=True, required=False, style={"input_type": "password"}
     )
     role_display = serializers.CharField(source="get_role_display", read_only=True)
+    est_en_ligne = serializers.BooleanField(read_only=True)
+    photo = ChampPhotoRelative(read_only=True)
 
     class Meta:
         model = Utilisateur
@@ -81,8 +107,11 @@ class UtilisateurAdminSerializer(serializers.ModelSerializer):
             "last_login",
             "password",
             "photo",
+            "est_en_ligne",
         ]
-        read_only_fields = ["id", "date_joined", "last_login", "role_display", "photo"]
+        read_only_fields = [
+            "id", "date_joined", "last_login", "role_display", "photo", "est_en_ligne",
+        ]
 
     def validate_password(self, value):
         validate_password(value)

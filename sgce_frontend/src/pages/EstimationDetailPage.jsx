@@ -9,17 +9,14 @@ import RequestQuoteIcon from "@mui/icons-material/RequestQuote";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { recupererEstimation } from "../api/iaApi";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
 import BoutonExport from "../components/common/BoutonExport";
 
-function formaterMontant(v) {
-  if (v == null || v === "") return "—";
-  return `${Number(v).toLocaleString("fr-FR")} Ar`;
-}
-
-function formaterDate(v) {
-  if (!v) return "—";
-  return new Date(v).toLocaleString("fr-FR");
+function formaterMontant(v, locale) {
+  if (v == null || v === "") return VALEUR_VIDE;
+  return `${formaterNombre(v, locale)} Ar`;
 }
 
 function LigneInfo({ libelle, valeur }) {
@@ -38,12 +35,14 @@ function LigneInfo({ libelle, valeur }) {
         {libelle}
       </Typography>
       <Typography variant="body2" sx={{ fontWeight: 700, textAlign: "right" }}>
-        {valeur ?? "—"}
+        {valeur ?? VALEUR_VIDE}
       </Typography>
     </Box>
   );
 }
 
+// Libellés français de référence des méthodes d'estimation : repli uniquement
+// quand un code n'est pas encore dans le dictionnaire (tRef).
 const LIBELLES_METHODE = {
   XGBOOST: "XGBoost",
   HEURISTIQUE: "Heuristique",
@@ -52,6 +51,7 @@ const LIBELLES_METHODE = {
 export default function EstimationDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { t, tRef, locale } = useLangue();
 
   const [estimation, setEstimation] = useState(null);
   const [chargement, setChargement] = useState(true);
@@ -64,12 +64,12 @@ export default function EstimationDetailPage() {
       const data = await recupererEstimation(id);
       setEstimation(data);
     } catch {
-      setErreur("Impossible de charger cette estimation.");
+      setErreur(t("estimationDetail.erreurChargement"));
       setEstimation(null);
     } finally {
       setChargement(false);
     }
-  }, [id]);
+  }, [id, t]);
 
   useEffect(() => {
     charger();
@@ -87,10 +87,10 @@ export default function EstimationDetailPage() {
     return (
       <Box>
         <Alert severity="error" sx={{ mb: 2 }}>
-          {erreur || "Estimation introuvable."}
+          {erreur || t("estimationDetail.introuvable")}
         </Alert>
         <Button startIcon={<ArrowBackIcon />} onClick={() => navigate("/estimations")}>
-          Retour à la liste
+          {t("estimationDetail.retourListe")}
         </Button>
       </Box>
     );
@@ -107,18 +107,18 @@ export default function EstimationDetailPage() {
         onClick={() => navigate("/estimations")}
         sx={{ textTransform: "none", mb: 1 }}
       >
-        Liste des estimations
+        {t("estimationDetail.lienListe")}
       </Button>
 
       <PageHeader
         icone={<PsychologyIcon />}
-        titre={`Estimation IA #${estimation.id}`}
+        titre={t("estimationDetail.titre", { id: estimation.id })}
         sousTitre={
           estimation.commande_numero
-            ? `Commande ${estimation.commande_numero}`
+            ? t("estimationDetail.commande", { numero: estimation.commande_numero })
             : commandeId
-              ? `Commande #${commandeId}`
-              : "Estimation enregistrée"
+              ? t("estimationDetail.commandeNumero", { id: commandeId })
+              : t("estimationDetail.enregistree")
         }
         centre
         taillePastille={28}
@@ -128,13 +128,13 @@ export default function EstimationDetailPage() {
       <Stack direction="row" spacing={1} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
         <Chip
           size="small"
-          label={LIBELLES_METHODE[estimation.methode] || estimation.methode || estimation.version_modele}
+          label={tRef("methodesEstimation", estimation.methode, LIBELLES_METHODE) || estimation.version_modele}
           color={estimation.methode === "XGBOOST" ? "primary" : "default"}
         />
         {estimation.devis_valide != null && (
           <Chip
             size="small"
-            label={estimation.devis_valide ? "Devis validé" : "Devis brouillon"}
+            label={estimation.devis_valide ? t("estimationDetail.devisValide") : t("estimationDetail.devisBrouillon")}
             color={estimation.devis_valide ? "success" : "warning"}
             variant="outlined"
           />
@@ -146,7 +146,7 @@ export default function EstimationDetailPage() {
             onClick={() => navigate(`/commandes/${commandeId}`)}
             sx={{ textTransform: "none" }}
           >
-            Ouvrir la commande
+            {t("estimationDetail.ouvrirCommande")}
           </Button>
         )}
         {devisId && (
@@ -156,46 +156,46 @@ export default function EstimationDetailPage() {
             onClick={() => navigate(`/devis/${devisId}`)}
             sx={{ textTransform: "none" }}
           >
-            Ouvrir le devis
+            {t("estimationDetail.ouvrirDevis")}
           </Button>
         )}
         <Box sx={{ flex: 1 }} />
         <BoutonExport
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
           surPdf={async () => {
             const e = await import("../utils/exportateur");
             await e.exporterPDF({
               fichier: `Estimation_IA_${estimation.id}_${Date.now()}.pdf`,
-              titre: `Estimation IA #${estimation.id}`,
-              meta: e.metaEdition(1),
+              titre: t("estimationDetail.titre", { id: estimation.id }),
+              meta: e.metaEdition(1, t("estimations.export.document"), t, locale),
               colonnes: [
-                e.colonnePerso("Champ", (r) => r.libelle, "left"),
-                e.colonnePerso("Valeur", (r) => r.valeur, "left"),
+                e.colonnePerso(t("estimationDetail.champ"), (r) => r.libelle, "left"),
+                e.colonnePerso(t("estimationDetail.valeur"), (r) => r.valeur, "left"),
               ],
               lignes: [
-                { libelle: "Prix prédit", valeur: formaterMontant(estimation.prix_predit) },
+                { libelle: t("estimationDetail.prixPredit"), valeur: formaterMontant(estimation.prix_predit, locale) },
                 {
-                  libelle: "Durée prédite",
+                  libelle: t("estimationDetail.dureePredite"),
                   valeur:
                     estimation.duree_predite != null
-                      ? `${estimation.duree_predite} jour(s)`
-                      : "—",
+                      ? t("estimationDetail.jours", { n: estimation.duree_predite, s: estimation.duree_predite > 1 ? "s" : "" })
+                      : VALEUR_VIDE,
                 },
                 {
-                  libelle: "Méthode",
-                  valeur: LIBELLES_METHODE[estimation.methode] || estimation.methode || "—",
+                  libelle: t("estimationDetail.methode"),
+                  valeur: tRef("methodesEstimation", estimation.methode, LIBELLES_METHODE) || VALEUR_VIDE,
                 },
                 {
-                  libelle: "Score de confiance",
+                  libelle: t("estimationDetail.scoreConfiance"),
                   valeur:
                     estimation.score_confiance != null
-                      ? `${estimation.score_confiance} %`
-                      : "—",
+                      ? t("estimationDetail.pourcent", { n: estimation.score_confiance })
+                      : VALEUR_VIDE,
                 },
-                { libelle: "Date", valeur: formaterDate(estimation.date_estimation) },
-                { libelle: "Commande", valeur: estimation.commande_numero || String(commandeId || "—") },
-                { libelle: "Devis", valeur: String(devisId || "—") },
+                { libelle: t("estimationDetail.date"), valeur: formaterDateHeure(estimation.date_estimation, locale) },
+                { libelle: t("estimationDetail.commandeLabel"), valeur: estimation.commande_numero || String(commandeId || VALEUR_VIDE) },
+                { libelle: t("estimationDetail.devis"), valeur: String(devisId || VALEUR_VIDE) },
               ],
             });
           }}
@@ -207,33 +207,33 @@ export default function EstimationDetailPage() {
           <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
             <CardContent>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
-                Prédiction
+                {t("estimationDetail.prediction")}
               </Typography>
-              <LigneInfo libelle="Prix prédit" valeur={formaterMontant(estimation.prix_predit)} />
+              <LigneInfo libelle={t("estimationDetail.prixPredit")} valeur={formaterMontant(estimation.prix_predit, locale)} />
               <LigneInfo
-                libelle="Durée prédite"
+                libelle={t("estimationDetail.dureePredite")}
                 valeur={
                   estimation.duree_predite != null
-                    ? `${estimation.duree_predite} jour(s)`
-                    : "—"
+                    ? t("estimationDetail.jours", { n: estimation.duree_predite, s: estimation.duree_predite > 1 ? "s" : "" })
+                    : VALEUR_VIDE
                 }
               />
               <LigneInfo
-                libelle="Méthode"
-                valeur={LIBELLES_METHODE[estimation.methode] || estimation.methode || "—"}
+                libelle={t("estimationDetail.methode")}
+                valeur={tRef("methodesEstimation", estimation.methode, LIBELLES_METHODE) || VALEUR_VIDE}
               />
-              <LigneInfo libelle="Version modèle" valeur={estimation.version_modele || "—"} />
+              <LigneInfo libelle={t("estimationDetail.versionModele")} valeur={estimation.version_modele || VALEUR_VIDE} />
               <LigneInfo
-                libelle="Score de confiance"
+                libelle={t("estimationDetail.scoreConfiance")}
                 valeur={
                   estimation.score_confiance != null
-                    ? `${estimation.score_confiance} %`
-                    : "—"
+                    ? t("estimationDetail.pourcent", { n: estimation.score_confiance })
+                    : VALEUR_VIDE
                 }
               />
               <LigneInfo
-                libelle="Date de l'estimation"
-                valeur={formaterDate(estimation.date_estimation)}
+                libelle={t("estimationDetail.dateEstimation")}
+                valeur={formaterDateHeure(estimation.date_estimation, locale)}
               />
             </CardContent>
           </Card>
@@ -243,36 +243,36 @@ export default function EstimationDetailPage() {
           <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
             <CardContent>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
-                Contexte commande / devis
+                {t("estimationDetail.contexte")}
               </Typography>
               <LigneInfo
-                libelle="Commande"
-                valeur={estimation.commande_numero || (commandeId ? `#${commandeId}` : "—")}
+                libelle={t("estimationDetail.commandeLabel")}
+                valeur={estimation.commande_numero || (commandeId ? `#${commandeId}` : VALEUR_VIDE)}
               />
-              <LigneInfo libelle="Organisme" valeur={estimation.organisme_nom || "—"} />
-              <LigneInfo libelle="Type de document" valeur={estimation.type_document || "—"} />
+              <LigneInfo libelle={t("estimationDetail.organisme")} valeur={estimation.organisme_nom || VALEUR_VIDE} />
+              <LigneInfo libelle={t("estimationDetail.typeDocument")} valeur={tRef("commandes.form.typesDocument", estimation.type_document) || VALEUR_VIDE} />
               <LigneInfo
-                libelle="Quantité"
-                valeur={estimation.quantite != null ? String(estimation.quantite) : "—"}
+                libelle={t("estimationDetail.quantite")}
+                valeur={estimation.quantite != null ? formaterNombre(estimation.quantite, locale) : VALEUR_VIDE}
               />
-              <LigneInfo libelle="Atelier" valeur={estimation.atelier || "—"} />
-              <LigneInfo libelle="Devis" valeur={devisId ? `#${devisId}` : "—"} />
+              <LigneInfo libelle={t("estimationDetail.atelier")} valeur={estimation.atelier || VALEUR_VIDE} />
+              <LigneInfo libelle={t("estimationDetail.devis")} valeur={devisId ? `#${devisId}` : VALEUR_VIDE} />
               <LigneInfo
-                libelle="Prix de revient (devis)"
-                valeur={formaterMontant(estimation.prix_revient_devis)}
-              />
-              <LigneInfo
-                libelle="Prix de vente (devis)"
-                valeur={formaterMontant(estimation.prix_vente_devis)}
+                libelle={t("estimationDetail.prixRevientDevis")}
+                valeur={formaterMontant(estimation.prix_revient_devis, locale)}
               />
               <LigneInfo
-                libelle="Devis validé"
+                libelle={t("estimationDetail.prixVenteDevis")}
+                valeur={formaterMontant(estimation.prix_vente_devis, locale)}
+              />
+              <LigneInfo
+                libelle={t("estimationDetail.devisValide")}
                 valeur={
                   estimation.devis_valide == null
-                    ? "—"
+                    ? VALEUR_VIDE
                     : estimation.devis_valide
-                      ? "Oui"
-                      : "Non"
+                      ? t("commun.oui")
+                      : t("commun.non")
                 }
               />
             </CardContent>

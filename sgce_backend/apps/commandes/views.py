@@ -1,8 +1,13 @@
-from rest_framework import generics
-from rest_framework.exceptions import PermissionDenied
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.db.models import Count, Prefetch
+from django.db.models.deletion import ProtectedError
+from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
-from apps.utilisateurs.permissions import IsAgentSDO, IsChefAtelier, IsMagasinier
+from apps.utilisateurs.permissions import IsAdmin, IsAgentSDO, IsChefAtelier, IsMagasinier
 
 from .models import (
     Article,
@@ -12,6 +17,7 @@ from .models import (
     DossierFabrication,
     EtapeProduction,
     ExecutionOperation,
+    LigneDevis,
     LigneMatiereDevis,
     LigneOperationDevis,
     MouvementStock,
@@ -35,15 +41,101 @@ from .serializers import (
 
 
 # ------------------------------------------------------------------
+# Optimisation des requêtes (évite les N+1 sur les listes)
+# ------------------------------------------------------------------
+
+def _prefetch_devis(prefixe=""):
+    """
+    Relations du devis à précharger.
+
+    Sans cela, DevisSerializer déclenchait environ 6 requêtes par devis
+    (estimation IA, options, lignes de devis, matières, opérations), soit
+    436 requêtes pour 72 commandes sur /api/commandes/.
+    """
+    return [
+        f"{prefixe}options",
+        f"{prefixe}estimation_ia",
+        Prefetch(
+            f"{prefixe}lignes_devis",
+            queryset=LigneDevis.objects.select_related("composant").prefetch_related(
+                "lignes_matiere__article",
+                "lignes_operation__poste",
+            ),
+        ),
+    ]
+
+
+def _queryset_commandes():
+    """Commandes avec leur organisme, leur devis complet et leur dossier."""
+    return (
+        Commande.objects.select_related("organisme", "devis", "dossier_fabrication")
+        .prefetch_related(*_prefetch_devis("devis__"))
+        .all()
+    )
+
+
+def _queryset_devis():
+    """Devis avec toutes les relations lues par DevisSerializer."""
+    return (
+        Devis.objects.select_related(
+            "commande",
+            "commande__organisme",
+            "produit_catalogue",
+            "valide_par",
+        )
+        .prefetch_related(*_prefetch_devis())
+        .all()
+    )
+
+
+# ------------------------------------------------------------------
 # Organismes / Commandes / Devis
 # ------------------------------------------------------------------
 
 class OrganismeClientListCreateView(generics.ListCreateAPIView):
     """Liste et creation des organismes clients - reserve a l'Agent SDO / Admin."""
 
-    queryset = OrganismeClient.objects.all().order_by("nom")
+    queryset = (
+        OrganismeClient.objects.annotate(nombre_commandes=Count("commandes"))
+        .order_by("nom")
+    )
     serializer_class = OrganismeClientSerializer
     permission_classes = [IsAgentSDO]
+
+
+class OrganismeClientDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """
+    Consultation / modification / suppression d'un organisme client.
+
+    - GET, PUT, PATCH : Agent SDO / Admin ;
+    - DELETE : Admin uniquement, et refuse si des commandes sont rattachees
+      (la cle etrangere est en PROTECT : on ne perd pas l'historique).
+    """
+
+    queryset = (
+        OrganismeClient.objects.annotate(nombre_commandes=Count("commandes"))
+        .order_by("nom")
+    )
+    serializer_class = OrganismeClientSerializer
+
+    def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [IsAdmin()]
+        return [IsAgentSDO()]
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "Suppression impossible : des commandes sont rattachées "
+                        "à cet organisme client."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
 
 class CommandeListCreateView(generics.ListCreateAPIView):
@@ -56,7 +148,7 @@ class CommandeListCreateView(generics.ListCreateAPIView):
     l'historique des commandes et devis d'un client »), auparavant absent.
     """
 
-    queryset = Commande.objects.select_related("organisme", "devis").all()
+    queryset = _queryset_commandes()
     serializer_class = CommandeSerializer
 
     def get_permissions(self):
@@ -78,13 +170,42 @@ class CommandeListCreateView(generics.ListCreateAPIView):
 class CommandeDetailView(generics.RetrieveUpdateAPIView):
     """Consultation d'une commande ; modification reservee a l'Agent SDO/Admin."""
 
-    queryset = Commande.objects.select_related("organisme", "devis").all()
+    queryset = _queryset_commandes()
     serializer_class = CommandeSerializer
 
     def get_permissions(self):
         if self.request.method in {"PUT", "PATCH"}:
             return [IsAgentSDO()]
         return [IsAuthenticated()]
+
+
+class CommandeAnnulerView(generics.GenericAPIView):
+    """
+    POST /api/commandes/<pk>/annuler/ — annulation d'une commande, reservee a
+    l'Agent SDO (et a l'Admin).
+
+    P2 : le statut ANNULEE etait declare, traduit et colore dans l'interface
+    mais aucune ecriture ne pouvait l'atteindre (`statut` en lecture seule dans
+    le serializer, aucune vue dediee) : une commande annulee cote client
+    restait vivante dans le systeme et conservait ses reserves de stock. Les
+    regles de transition sont dans `services.annuler_commande`.
+    """
+
+    queryset = _queryset_commandes()
+    serializer_class = CommandeSerializer
+    permission_classes = [IsAgentSDO]
+
+    def post(self, request, *args, **kwargs):
+        from .services import annuler_commande
+
+        commande = self.get_object()
+        try:
+            annuler_commande(commande, par=request.user)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                {"statut": getattr(exc, "messages", [str(exc)])}
+            )
+        return Response(self.get_serializer(commande).data, status=status.HTTP_200_OK)
 
 
 class DevisListCreateView(generics.ListCreateAPIView):
@@ -106,12 +227,7 @@ class DevisListCreateView(generics.ListCreateAPIView):
       ?valide=true|false — filtrer selon la validation
     """
 
-    queryset = Devis.objects.select_related(
-        "commande",
-        "commande__organisme",
-        "produit_catalogue",
-        "valide_par",
-    ).order_by("-date_devis")
+    queryset = _queryset_devis().order_by("-date_devis")
     serializer_class = DevisSerializer
     permission_classes = [IsAgentSDO]
 
@@ -127,7 +243,13 @@ class DevisListCreateView(generics.ListCreateAPIView):
             )
         return queryset
 
+    @transaction.atomic
     def perform_create(self, serializer):
+        # Correction P1 (memes motifs que DevisDetailView.perform_update) :
+        # devis, lignes de devis, detail matiere/operation, estimation IA et
+        # projection pluriannuelle sont ecrits dans une seule transaction. Sans
+        # cela, un echec en cours de route laissait en base un devis orphelin
+        # avec ses LigneDevis mais sans aucun detail (RG39).
         produit_catalogue = serializer.validated_data.get("produit_catalogue")
         prix_revient_kwargs = {}
 
@@ -199,57 +321,96 @@ class DevisDetailView(generics.RetrieveUpdateAPIView):
     Correctif (UC-13, tableau des acteurs : « modifie un devis tant qu'il
     n'est pas validé ») : un devis déjà validé ne peut plus être modifié -
     cette contrainte n'était pas encore appliquée côté vue.
+
+    Correction P1 : `serializer.save()` (qui pose `valide=True`) était exécuté
+    AVANT le bloc atomic. En cas d'échec de la génération du dossier (stock
+    insuffisant RG11, aucun atelier de référence configuré), le dossier et le
+    statut de la commande étaient annulés mais le devis restait validé - état
+    incohérent que RG16 empêchait ensuite de réparer. Toute la validation tient
+    désormais dans une seule transaction.
     """
 
-    queryset = Devis.objects.select_related(
-        "commande",
-        "commande__organisme",
-        "produit_catalogue",
-        "valide_par",
-    ).all()
+    queryset = _queryset_devis()
     serializer_class = DevisSerializer
     permission_classes = [IsAgentSDO]
 
     def perform_update(self, serializer):
-        from django.core.exceptions import ValidationError as DjangoValidationError
-        from django.db import transaction
-        from rest_framework.exceptions import ValidationError as DRFValidationError
+        try:
+            with transaction.atomic():
+                devis = serializer.save()
+                if not devis.valide:
+                    return
 
-        devis = serializer.save()
-        if devis.valide:
-            try:
-                with transaction.atomic():
-                    if not devis.valide_par:
-                        devis.valide_par = self.request.user
-                        devis.save(update_fields=["valide_par"])
-                    Commande.objects.filter(pk=devis.commande_id).update(
-                        statut=Commande.Statut.VALIDEE
-                    )
+                if not devis.valide_par:
+                    devis.valide_par = self.request.user
+                    devis.save(update_fields=["valide_par"])
 
-                    # RG4/RG5/RG8/RG34 (UC-03) : génération automatique du
-                    # dossier de fabrication à la validation, sans action
-                    # manuelle supplémentaire de l'Agent SDO. Regroupée dans
-                    # la même transaction que la mise à jour du statut de la
-                    # commande : un échec (ex. aucun atelier de référence
-                    # configuré) annule les deux plutôt que de laisser la
-                    # commande passer VALIDEE sans dossier associé.
-                    from .services import generer_dossier_fabrication
+                # RG5 : la commande devient VALIDEE. On passe par save() et non
+                # queryset.update() : ce dernier ne déclenche ni pre_save ni
+                # post_save, et la notification automatique RG18 était perdue.
+                commande = devis.commande
+                if commande.statut != Commande.Statut.VALIDEE:
+                    commande.statut = Commande.Statut.VALIDEE
+                    commande.save(update_fields=["statut"])
 
-                    generer_dossier_fabrication(devis)
-            except DjangoValidationError as exc:
-                raise DRFValidationError(
-                    {"dossier_fabrication": getattr(exc, "messages", [str(exc)])}
-                )
+                # RG4/RG5/RG8/RG34 (UC-03) : génération automatique du
+                # dossier de fabrication à la validation, sans action
+                # manuelle supplémentaire de l'Agent SDO. Regroupée dans
+                # la même transaction que la mise à jour du statut de la
+                # commande : un échec (ex. aucun atelier de référence
+                # configuré) annule les deux plutôt que de laisser la
+                # commande passer VALIDEE sans dossier associé.
+                from .services import generer_dossier_fabrication
+
+                generer_dossier_fabrication(devis)
+        except DjangoValidationError as exc:
+            raise DRFValidationError(
+                {"dossier_fabrication": getattr(exc, "messages", [str(exc)])}
+            )
 
 
 # ------------------------------------------------------------------
 # Ateliers / Dossiers de fabrication / Etapes de production
 # ------------------------------------------------------------------
 
+class IsChefAtelierPourEcriture(IsChefAtelier):
+    """
+    Role autorise a ecrire sur un objet de production, avec le message RG17
+    en francais : la classe mere heriterait le message anglais par defaut de
+    DRF, et celui-ci etait auparavant rendu explicite par un PermissionDenied
+    manuel dans chaque vue.
+    """
+
+    message = (
+        "Seul un Chef d'atelier ou l'Administrateur peut creer ou modifier "
+        "un objet de production (RG17)."
+    )
+
+
+class LectureOuEcritureChefAtelier:
+    """
+    Homologue, pour la production, de `LectureOuAdminMixin` du catalogue
+    (RG17) : la lecture d'un dossier, d'une etape ou d'une saisie de temps
+    reste ouverte a tout utilisateur authentifie (l'Agent SDO et le Magasinier
+    suivent l'avancement), l'ecriture est reservee au Chef d'atelier et a
+    l'Administrateur.
+
+    P3 : cette restriction etait portee par un test de role recopie dans les
+    `perform_update` / `perform_create` de quatre vues. Centralisee ici, une
+    cinquieme vue oubliee echoue des la permission au lieu de passer
+    inapercue.
+    """
+
+    def get_permissions(self):
+        if self.request.method in ("GET", "HEAD", "OPTIONS"):
+            return [IsAuthenticated()]
+        return [IsChefAtelierPourEcriture()]
+
+
 class AtelierListView(generics.ListAPIView):
     """Liste des ateliers de reference (SPA, SPB)."""
 
-    queryset = Atelier.objects.all()
+    queryset = Atelier.objects.select_related("chef_atelier").all()
     serializer_class = AtelierSerializer
     permission_classes = [IsAuthenticated]
 
@@ -261,7 +422,9 @@ class DossierFabricationListCreateView(generics.ListCreateAPIView):
     Creation reservee a l'Agent SDO (validation devis).
     """
 
-    queryset = DossierFabrication.objects.select_related("commande", "atelier").prefetch_related("etapes")
+    queryset = DossierFabrication.objects.select_related(
+        "commande", "atelier"
+    ).prefetch_related("etapes__poste")
     serializer_class = DossierFabricationSerializer
 
     def get_permissions(self):
@@ -270,24 +433,17 @@ class DossierFabricationListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated()]
 
 
-class DossierFabricationDetailView(generics.RetrieveUpdateAPIView):
-    """Tout Chef d'atelier (SPA/SPB) ou Admin peut modifier le statut (RG17 élargi)."""
+class DossierFabricationDetailView(LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView):
+    """Lecture pour tout authentifie ; statut modifiable par un Chef d'atelier
+    (SPA/SPB) ou l'Admin (RG17)."""
 
-    queryset = DossierFabrication.objects.select_related("commande", "atelier").prefetch_related("etapes")
+    queryset = DossierFabrication.objects.select_related(
+        "commande", "atelier"
+    ).prefetch_related("etapes__poste")
     serializer_class = DossierFabricationSerializer
-    permission_classes = [IsAuthenticated]
-
-    def perform_update(self, serializer):
-        user = self.request.user
-        role = getattr(user, "role", None)
-        if role not in ("ADMIN", "CHEF_ATELIER"):
-            raise PermissionDenied(
-                "Seul un Chef d'atelier ou l'Administrateur peut modifier ce dossier (RG17)."
-            )
-        serializer.save()
 
 
-class EtapeProductionListCreateView(generics.ListCreateAPIView):
+class EtapeProductionListCreateView(LectureOuEcritureChefAtelier, generics.ListCreateAPIView):
     """
     Liste des etapes de production. Correctif : la lecture etait reservee au
     seul Chef d'atelier (IsChefAtelier), empechant l'Agent SDO ou le
@@ -302,41 +458,18 @@ class EtapeProductionListCreateView(generics.ListCreateAPIView):
     queryset = EtapeProduction.objects.select_related("dossier", "dossier__atelier").all()
     serializer_class = EtapeProductionSerializer
 
-    def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsChefAtelier()]
-        return [IsAuthenticated()]
 
-    def perform_create(self, serializer):
-        user = self.request.user
-        role = getattr(user, "role", None)
-        if role not in ("ADMIN", "CHEF_ATELIER"):
-            raise PermissionDenied(
-                "Seul un Chef d'atelier ou l'Administrateur peut ajouter une étape (RG17)."
-            )
-        serializer.save()
-
-
-class EtapeProductionDetailView(generics.RetrieveUpdateAPIView):
+class EtapeProductionDetailView(
+    LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
+):
     """
-    Consultation et mise a jour d'une etape de production. Correctif :
-    lecture ouverte a tout utilisateur authentifie ; la modification reste
-    reservee au Chef d'atelier proprietaire du dossier (ou l'Admin), verifie
-    explicitement comme pour DossierFabricationDetailView (RG17).
+    Consultation et mise a jour d'une etape de production : lecture ouverte a
+    tout utilisateur authentifie, modification reservee au Chef d'atelier
+    (ou l'Admin) comme pour les dossiers de fabrication (RG17).
     """
 
     queryset = EtapeProduction.objects.select_related("dossier", "dossier__atelier").all()
     serializer_class = EtapeProductionSerializer
-    permission_classes = [IsAuthenticated]
-
-    def perform_update(self, serializer):
-        user = self.request.user
-        role = getattr(user, "role", None)
-        if role not in ("ADMIN", "CHEF_ATELIER"):
-            raise PermissionDenied(
-                "Seul un Chef d'atelier ou l'Administrateur peut modifier cette étape (RG17)."
-            )
-        serializer.save()
 
 
 # ------------------------------------------------------------------
@@ -553,7 +686,9 @@ class LigneOperationDevisDetailView(generics.RetrieveUpdateDestroyAPIView):
             )
 
 
-class ExecutionOperationListCreateView(generics.ListCreateAPIView):
+class ExecutionOperationListCreateView(
+    LectureOuEcritureChefAtelier, generics.ListCreateAPIView
+):
     """
     Liste et creation des executions d'operation sur un poste (RG35, RG38).
     Accessible en lecture a tout utilisateur authentifie ;
@@ -572,33 +707,22 @@ class ExecutionOperationListCreateView(generics.ListCreateAPIView):
             queryset = queryset.filter(dossier_id=dossier_id)
         return queryset
 
-    def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsChefAtelier()]
-        return [IsAuthenticated()]
-
     def perform_create(self, serializer):
-        # Tout Chef d'atelier peut saisir sur SPA et SPB.
+        # Tout Chef d'atelier peut saisir sur SPA et SPB ; la restriction de
+        # role est portee par LectureOuEcritureChefAtelier.
         serializer.save(utilisateur=self.request.user)
 
 
-class ExecutionOperationDetailView(generics.RetrieveUpdateAPIView):
+class ExecutionOperationDetailView(
+    LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
+):
     """
-    Consultation et mise a jour d'une execution d'operation.
-    Modification reservee a tout Chef d'atelier (SPA/SPB) ou a l'Administrateur.
+    Consultation et mise a jour d'une execution d'operation (RG35) : la
+    correction d'un temps reel mal saisi reste reservee au Chef d'atelier
+    (SPA/SPB) ou a l'Administrateur.
     """
 
     queryset = ExecutionOperation.objects.select_related(
         "dossier", "poste", "ligne_operation_devis", "utilisateur"
     ).all()
     serializer_class = ExecutionOperationSerializer
-    permission_classes = [IsAuthenticated]
-
-    def perform_update(self, serializer):
-        user = self.request.user
-        role = getattr(user, "role", None)
-        if role not in ("ADMIN", "CHEF_ATELIER"):
-            raise PermissionDenied(
-                "Seul un Chef d'atelier ou l'Administrateur peut modifier cette saisie (RG17)."
-            )
-        serializer.save()

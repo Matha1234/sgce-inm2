@@ -14,6 +14,8 @@ import { useSelector } from "react-redux";
 
 import { listerCommandes } from "../api/commandesApi";
 import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { VALEUR_VIDE } from "../i18n/formatters";
 import {
   LIBELLES_NATURE_COMMANDE, LIBELLES_STATUT_COMMANDE,
 } from "../constants/roles";
@@ -40,12 +42,12 @@ const COULEUR_TEXTE_STATUT = {
   ANNULEE: "error.main",
 };
 
-const OPTIONS_STATUT = [
-  { code: "", libelle: "Tous" },
-  ...Object.entries(LIBELLES_STATUT_COMMANDE).map(([code, libelle]) => ({ code, libelle })),
-];
+// Codes de statut proposés au filtre : le libellé est traduit à l'affichage
+// par tRef() ; la valeur vide « » correspond à « Tous ».
+const OPTIONS_STATUT = ["", ...Object.keys(LIBELLES_STATUT_COMMANDE)];
 
 export default function CommandesListPage() {
+  const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((s) => s.auth);
   const role = utilisateur?.role;
   const peutCreer = role === "ADMIN" || role === "AGENT_SDO";
@@ -68,7 +70,7 @@ export default function CommandesListPage() {
     setPage(0);
     listerCommandes()
       .then((d) => setCommandes(Array.isArray(d) ? d : d.results || []))
-      .catch(() => setErreur("Impossible de charger les commandes."))
+      .catch(() => setErreur(t("commandes.chargementErreur")))
       .finally(() => setChargement(false));
   };
 
@@ -91,7 +93,7 @@ export default function CommandesListPage() {
 
   const comptesStatut = useMemo(() => {
     const c = { "": commandes.length };
-    OPTIONS_STATUT.forEach((o) => { if (o.code) c[o.code] = 0; });
+    OPTIONS_STATUT.forEach((code) => { if (code) c[code] = 0; });
     commandes.forEach((cmd) => { if (c[cmd.statut] !== undefined) c[cmd.statut] += 1; });
     return c;
   }, [commandes]);
@@ -117,15 +119,15 @@ export default function CommandesListPage() {
     setModaleCreationOuverte(false);
     charger();
     setCommandeSelectionneeId(commande.id);
-    afficherSucces(`Commande ${commande.numero} créée avec succès.`);
+    afficherSucces(t("commandes.commandeCreee", { numero: commande.numero }));
   };
 
   return (
     <Box sx={{ pb: 4 }}>
       <PageHeader
         icone={<AssignmentIcon />}
-        titre="Commandes"
-        sousTitre={`${commandes.length} commande${commandes.length > 1 ? "s" : ""} enregistrée${commandes.length > 1 ? "s" : ""} — devis, validation et dossier de fabrication (UC-02, UC-03).`}
+        titre={t("commandes.titre")}
+        sousTitre={t("commandes.sousTitre", { n: commandes.length, s: commandes.length > 1 ? "s" : "" })}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -146,7 +148,7 @@ export default function CommandesListPage() {
         <SearchField
           valeur={recherche}
           onChange={(e) => gererRecherche(e.target.value)}
-          placeholder="Rechercher par numéro, organisme ou atelier…"
+          placeholder={t("commandes.recherche")}
           largeur={320}
           sx={{ mb: 0, flexGrow: 1, maxWidth: 360 }}
         />
@@ -154,7 +156,7 @@ export default function CommandesListPage() {
         <TextField
           select
           size="small"
-          label="Statut"
+          label={t("commandes.filtreStatut")}
           value={filtreStatut}
           onChange={(e) => { setFiltreStatut(e.target.value); setPage(0); }}
           sx={{ minWidth: 160, "& .MuiInputBase-root": { fontSize: 13 } }}
@@ -162,17 +164,17 @@ export default function CommandesListPage() {
             select: {
               renderValue: () => (
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  {filtreStatut ? LIBELLES_STATUT_COMMANDE[filtreStatut] || filtreStatut : "Tous"}
+                  {filtreStatut ? tRef("statutsCommande", filtreStatut, LIBELLES_STATUT_COMMANDE) : t("commun.tous")}
                 </Typography>
               ),
             },
           }}
         >
-          {OPTIONS_STATUT.map((o) => (
-            <MenuItem key={o.code} value={o.code} sx={{ fontSize: 13 }}>
-              <Typography variant="body2" sx={{ flexGrow: 1 }}>{o.libelle}</Typography>
+          {OPTIONS_STATUT.map((code) => (
+            <MenuItem key={code} value={code} sx={{ fontSize: 13 }}>
+              <Typography variant="body2" sx={{ flexGrow: 1 }}>{code ? tRef("statutsCommande", code, LIBELLES_STATUT_COMMANDE) : t("commun.tous")}</Typography>
               <Typography variant="caption" color="text.secondary" sx={{ ml: 3 }}>
-                {comptesStatut[o.code] ?? 0}
+                {comptesStatut[code] ?? 0}
               </Typography>
             </MenuItem>
           ))}
@@ -182,20 +184,20 @@ export default function CommandesListPage() {
           surPdf={async () => {
             await exporterPDF({
               fichier: `Commandes_${Date.now()}.pdf`,
-              titre: "Liste des commandes",
+              titre: t("commandes.exportTitre"),
               sousTitre: recherche
-                ? `Filtré : ${recherche}`
+                ? t("commandes.exportFiltre", { recherche })
                 : filtreStatut
-                  ? `Statut : ${LIBELLES_STATUT_COMMANDE[filtreStatut] || filtreStatut}`
+                  ? t("commandes.exportStatut", { statut: tRef("statutsCommande", filtreStatut, LIBELLES_STATUT_COMMANDE) })
                   : "",
-              meta: metaEdition(commandesFiltrees.length),
+              meta: metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
               colonnes: [
-                colonne("Numéro", "numero"),
-                colonne("Organisme", "organisme_nom"),
-                colonnePerso("Nature", (c) => LIBELLES_NATURE_COMMANDE[c.nature] || c.nature),
-                colonne("Atelier", "atelier"),
-                colonne("Délai", "delai_contractuel"),
-                colonnePerso("Statut", (c) => LIBELLES_STATUT_COMMANDE[c.statut] || c.statut),
+                colonne(t("commandes.colonnes.numero"), "numero"),
+                colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
+                colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
+                colonne(t("commandes.colonnes.atelier"), "atelier"),
+                colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
+                colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
               ],
               lignes: commandesFiltrees,
             });
@@ -204,28 +206,28 @@ export default function CommandesListPage() {
             await exporterExcel({
               fichier: `Commandes_${Date.now()}.xlsx`,
               feuilles: [{
-                nom: "Commandes",
-                titre: "Liste des commandes",
+                nom: t("commandes.exportFeuille"),
+                titre: t("commandes.exportTitre"),
                 sousTitre: recherche
-                  ? `Filtré : ${recherche}`
+                  ? t("commandes.exportFiltre", { recherche })
                   : filtreStatut
-                    ? `Statut : ${LIBELLES_STATUT_COMMANDE[filtreStatut] || filtreStatut}`
+                    ? t("commandes.exportStatut", { statut: tRef("statutsCommande", filtreStatut, LIBELLES_STATUT_COMMANDE) })
                     : "",
-                meta: metaEdition(commandesFiltrees.length),
+                meta: metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
                 colonnes: [
-                  colonne("Numéro", "numero"),
-                  colonne("Organisme", "organisme_nom"),
-                  colonnePerso("Nature", (c) => LIBELLES_NATURE_COMMANDE[c.nature] || c.nature),
-                  colonne("Atelier", "atelier"),
-                  colonne("Délai", "delai_contractuel"),
-                  colonnePerso("Statut", (c) => LIBELLES_STATUT_COMMANDE[c.statut] || c.statut),
-                  colonnePerso("Quantité", (c) => String(c.quantite)),
+                  colonne(t("commandes.colonnes.numero"), "numero"),
+                  colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
+                  colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
+                  colonne(t("commandes.colonnes.atelier"), "atelier"),
+                  colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
+                  colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
+                  colonnePerso(t("commandes.colonnes.quantite"), (c) => String(c.quantite)),
                 ],
                 lignes: commandesFiltrees,
               }],
             });
           }}
-          libelle="Exporter"
+          libelle={t("commun.exporter")}
           taille="small"
         />
 
@@ -237,7 +239,7 @@ export default function CommandesListPage() {
             onClick={() => setModaleCreationOuverte(true)}
             sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
           >
-            Nouvelle commande
+            {t("commandes.nouvelleCommande")}
           </Button>
         )}
       </Stack>
@@ -247,7 +249,7 @@ export default function CommandesListPage() {
           <CircularProgress />
         </Box>
       ) : !peutVoir ? (
-        <Alert severity="warning">Vous n'avez pas l'autorisation de consulter les commandes.</Alert>
+        <Alert severity="warning">{t("commandes.accesRefuse")}</Alert>
       ) : (
         <Paper
           variant="outlined"
@@ -271,24 +273,24 @@ export default function CommandesListPage() {
               <TableHead>
                 <TableRow>
                   <EnTeteTriable cle="numero" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Numéro
+                    {t("commandes.colonnes.numero")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="organisme_nom" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Organisme
+                    {t("commandes.colonnes.organisme")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="nature" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Nature
+                    {t("commandes.colonnes.nature")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="atelier" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Atelier
+                    {t("commandes.colonnes.atelier")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="delai_contractuel" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Délai contractuel
+                    {t("commandes.colonnes.delai")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="statut" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
-                    Statut
+                    {t("commandes.colonnes.statut")}
                   </EnTeteTriable>
-                  <TableCell align="center" sx={STYLE_EN_TETE}>Action</TableCell>
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("commun.actions")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -304,10 +306,10 @@ export default function CommandesListPage() {
                     <TableCell align="center">{commande.numero}</TableCell>
                     <TableCell align="center">{commande.organisme_nom}</TableCell>
                     <TableCell align="center">
-                      {LIBELLES_NATURE_COMMANDE[commande.nature] || commande.nature}
+                      {tRef("naturesCommande", commande.nature, LIBELLES_NATURE_COMMANDE)}
                     </TableCell>
                     <TableCell align="center">{commande.atelier}</TableCell>
-                    <TableCell align="center">{commande.delai_contractuel || "—"}</TableCell>
+                    <TableCell align="center">{commande.delai_contractuel || VALEUR_VIDE}</TableCell>
                     <TableCell align="center">
                       <Typography
                         variant="body2"
@@ -316,11 +318,11 @@ export default function CommandesListPage() {
                           color: COULEUR_TEXTE_STATUT[commande.statut] || "text.primary",
                         }}
                       >
-                        {LIBELLES_STATUT_COMMANDE[commande.statut] || commande.statut}
+                        {tRef("statutsCommande", commande.statut, LIBELLES_STATUT_COMMANDE)}
                       </Typography>
                     </TableCell>
                     <TableCell align="center">
-                      <Tooltip title="Voir la commande">
+                      <Tooltip title={t("commandes.voirCommande")}>
                         <IconButton
                           size="small"
                           onClick={() => setCommandeSelectionneeId(commande.id)}
@@ -339,8 +341,8 @@ export default function CommandesListPage() {
                   <TableRow>
                     <TableCell colSpan={7} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreStatut
-                        ? "Aucune commande ne correspond à vos filtres."
-                        : "Aucune commande enregistrée pour le moment."}
+                        ? t("commandes.aucunFiltre")
+                        : t("commandes.aucuneCommande")}
                     </TableCell>
                   </TableRow>
                 )}
@@ -377,7 +379,7 @@ export default function CommandesListPage() {
         maxWidth="sm"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          Nouvelle commande
+          {t("commandes.nouvelleCommande")}
           <IconButton onClick={() => setModaleCreationOuverte(false)} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
@@ -397,7 +399,7 @@ export default function CommandesListPage() {
         maxWidth="md"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          Détail de la commande
+          {t("commandes.detailCommande")}
           <IconButton onClick={() => setCommandeSelectionneeId(null)} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
@@ -408,6 +410,7 @@ export default function CommandesListPage() {
               commandeId={commandeSelectionneeId}
               onClose={() => setCommandeSelectionneeId(null)}
               onDossierCreated={charger}
+              onCommandeAnnulee={charger}
             />
           )}
         </DialogContent>

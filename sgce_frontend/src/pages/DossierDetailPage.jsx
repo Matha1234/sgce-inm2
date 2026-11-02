@@ -15,17 +15,19 @@ import { useSelector } from "react-redux";
 
 import {
   creerEtape, creerExecutionOperation, listerExecutionsOperation, modifierDossier,
-  modifierEtape, recupererCommande, recupererDossier,
+  modifierEtape, modifierExecutionOperation, recupererCommande, recupererDossier,
 } from "../api/commandesApi";
 import { creerControle, recupererControlesParDossier } from "../api/controleApi";
 import BoutonExport from "../components/common/BoutonExport";
 import {
   COULEURS_RESULTAT_CONTROLE, LIBELLES_RESULTAT_CONTROLE,
-  LIBELLES_STATUT_ETAPE, LIBELLES_STATUT_PRODUCTION,
+  LIBELLES_STATUT_ETAPE, LIBELLES_STATUT_EXECUTION, LIBELLES_STATUT_PRODUCTION,
 } from "../constants/roles";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { useNotifier } from "../components/common/Notifier";
+import { useLangue } from "../i18n/LangueProvider";
+import { formaterDateLongue, formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 
 const COULEURS_STATUT = {
   CREE: "default", A_FAIRE: "default",
@@ -33,19 +35,15 @@ const COULEURS_STATUT = {
   TERMINE: "success", TERMINEE: "success",
 };
 
-const LIBELLES_STATUT_EXECUTION = {
-  PLANIFIEE: "Planifiée",
-  EN_COURS: "En cours",
-  EXECUTEE: "Exécutée",
-};
-
-function formaterDate(valeur) {
+// Date courte (« 12 janv. 2026 ») dans la locale affichée.
+function formaterDate(valeur, locale) {
   if (!valeur) return "—";
-  return new Date(valeur).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
+  return new Date(valeur).toLocaleDateString(locale, { day: "2-digit", month: "short", year: "numeric" });
 }
 
-function formaterMontant(valeur) {
-  return `${Number(valeur || 0).toLocaleString("fr-FR")} Ar`;
+// Montant suivi de la devise malgache, formaté selon la locale affichée.
+function formaterMontant(valeur, locale) {
+  return `${formaterNombre(valeur || 0, locale)} Ar`;
 }
 
 // Traitement visuel d'une étape selon son statut : point de couleur sur la
@@ -76,15 +74,17 @@ function ElementInfo({ icone, libelle, valeur }) {
 // Résultat d'une fiche de contrôle (RG24) — utilisable en comparaison globale
 // (devis hors catalogue) ou composant par composant (RG28).
 function ResultatControle({ controle, parComposant }) {
+  const { t, tRef, locale } = useLangue();
+
   return (
     <Box>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2.5 }}>
         <Chip
-          label={LIBELLES_RESULTAT_CONTROLE[controle.resultat] || controle.resultat}
+          label={tRef("resultatsControle", controle.resultat, LIBELLES_RESULTAT_CONTROLE)}
           color={COULEURS_RESULTAT_CONTROLE[controle.resultat] || "default"}
         />
         {controle.ecart_significatif && (
-          <Chip label="Écart significatif" color="warning" variant="outlined" />
+          <Chip label={t("dossierDetail.ecartSignificatif")} color="warning" variant="outlined" />
         )}
       </Stack>
 
@@ -92,27 +92,27 @@ function ResultatControle({ controle, parComposant }) {
         <Grid size={{ xs: 12, sm: 6 }}>
           <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
             <Typography variant="caption" color="text.secondary">
-              {parComposant ? "Prévisionnel comparé (LigneDevis)" : "Prix de revient estimé au devis"}
+              {parComposant ? t("dossierDetail.previsionnelCompare") : t("dossierDetail.prixRevientEstimeDevis")}
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              {formaterMontant(controle.cout_estime_comparaison)}
+              {formaterMontant(controle.cout_estime_comparaison, locale)}
             </Typography>
           </Box>
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
           <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
             <Typography variant="caption" color="text.secondary">
-              Coût réel constaté (matières + temps machine)
+              {t("dossierDetail.coutReelConstate")}
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              {formaterMontant(controle.cout_reel_total)}
+              {formaterMontant(controle.cout_reel_total, locale)}
             </Typography>
           </Box>
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
           <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
             <Typography variant="caption" color="text.secondary">
-              Marge réelle
+              {t("dossierDetail.margeReelle")}
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
               {controle.marge_reelle_pourcentage}%
@@ -122,7 +122,7 @@ function ResultatControle({ controle, parComposant }) {
         <Grid size={{ xs: 12, sm: 6 }}>
           <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
             <Typography variant="caption" color="text.secondary">
-              Marge cible
+              {t("dossierDetail.margeCible")}
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
               {controle.marge_cible_pourcentage}%
@@ -132,10 +132,10 @@ function ResultatControle({ controle, parComposant }) {
         <Grid size={{ xs: 12, sm: 6 }}>
           <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
             <Typography variant="caption" color="text.secondary">
-              Écart (réel − prévisionnel)
+              {t("dossierDetail.ecartReelPrevisionnel")}
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              {formaterMontant(controle.ecart_prix_revient)}
+              {formaterMontant(controle.ecart_prix_revient, locale)}
             </Typography>
           </Box>
         </Grid>
@@ -143,10 +143,10 @@ function ResultatControle({ controle, parComposant }) {
           <Grid size={{ xs: 12, sm: 6 }}>
             <Box sx={{ p: 2, borderRadius: 1.5, bgcolor: "background.default", border: "1px solid", borderColor: "divider" }}>
               <Typography variant="caption" color="text.secondary">
-                Prix de revient estimé (devis)
+                {t("dossierDetail.prixRevientEstime")}
               </Typography>
               <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                {formaterMontant(controle.prix_revient_estime)}
+                {formaterMontant(controle.prix_revient_estime, locale)}
               </Typography>
             </Box>
           </Grid>
@@ -156,14 +156,14 @@ function ResultatControle({ controle, parComposant }) {
       {controle.commentaire && (
         <>
           <Typography variant="subtitle2" color="text.secondary" sx={{ mt: 2.5 }}>
-            Commentaire
+            {t("dossierDetail.commentaire")}
           </Typography>
           <Typography variant="body2">{controle.commentaire}</Typography>
         </>
       )}
       {controle.controle_par_nom && (
         <Typography variant="caption" color="text.disabled" sx={{ display: "block", mt: 1 }}>
-          Contrôlé par {controle.controle_par_nom} le {new Date(controle.date_controle).toLocaleDateString("fr-FR")}
+          {t("dossierDetail.controlePar", { nom: controle.controle_par_nom, date: formaterDate(controle.date_controle, locale) })}
         </Typography>
       )}
     </Box>
@@ -173,17 +173,18 @@ function ResultatControle({ controle, parComposant }) {
 // Formulaire de saisie des consommations réelles (RG23, RG24, RG28) — clé =
 // id du composant contrôlé, ou "global" pour un devis hors catalogue.
 function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, erreur }) {
+  const { t } = useLangue();
+
   return (
     <Box component="form" onSubmit={(e) => onSoumettre(e, cle)}>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
-        Saisissez les consommations réelles constatées à la clôture afin de générer
-        automatiquement la fiche d'analyse de rentabilité (RG23, RG24).
+        {t("dossierDetail.formIntro")}
       </Typography>
       {erreur && <Alert severity="error" sx={{ mb: 2.5 }}>{erreur}</Alert>}
       <Grid container spacing={2} sx={{ maxWidth: 760 }}>
         <Grid size={{ xs: 12, sm: 6 }}>
           <TextField
-            label="Coût réel des matières (Ar)"
+            label={t("dossierDetail.formCoutMatieres")}
             type="number"
             size="small"
             fullWidth
@@ -193,7 +194,7 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
           <TextField
-            label="Coût réel du temps machine (Ar)"
+            label={t("dossierDetail.formCoutMachine")}
             type="number"
             size="small"
             fullWidth
@@ -203,7 +204,7 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
           <TextField
-            label="Marge cible (%)"
+            label={t("dossierDetail.formMargeCible")}
             type="number"
             size="small"
             fullWidth
@@ -213,7 +214,7 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
         </Grid>
         <Grid size={{ xs: 12 }}>
           <TextField
-            label="Commentaire (optionnel)"
+            label={t("dossierDetail.formCommentaire")}
             size="small"
             fullWidth
             multiline
@@ -224,7 +225,7 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
         </Grid>
         <Grid size={{ xs: 12 }}>
           <Button type="submit" variant="contained" disabled={enCours}>
-            Clôturer et calculer le prix de revient
+            {t("dossierDetail.formBouton")}
           </Button>
         </Grid>
       </Grid>
@@ -234,6 +235,7 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
 
 export default function DossierDetailPage() {
   const { id } = useParams();
+  const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
   const peutGererProduction = utilisateur?.role === "ADMIN" || utilisateur?.role === "CHEF_ATELIER";
@@ -259,6 +261,12 @@ export default function DossierDetailPage() {
   const [chargementExecutions, setChargementExecutions] = useState(false);
   const [formulaireExecution, setFormulaireExecution] = useState({});
   const [executionEnCours, setExecutionEnCours] = useState(null);
+  // P3.6 : `modifierExecutionOperation` n'était appelé nulle part. Une saisie
+  // de temps réel erronée (RG35) ne pouvait donc plus être rectifiée — au
+  // mieux on empilait une exécution sur la même ligne de devis, ce qui
+  // fausse le contrôle du prix de revient (RG28) et la comparaison réel/devis.
+  const [executionEnCorrection, setExecutionEnCorrection] = useState(null);
+  const [formulaireCorrection, setFormulaireCorrection] = useState({});
 
   const charger = () => {
     setChargement(true);
@@ -273,7 +281,7 @@ export default function DossierDetailPage() {
             .catch(() => setCommande(null));
         }
       })
-      .catch(() => setErreur("Impossible de charger ce dossier."))
+      .catch(() => setErreur(t("dossierDetail.erreurChargement")))
       .finally(() => setChargement(false));
   };
 
@@ -307,11 +315,11 @@ export default function DossierDetailPage() {
     try {
       await modifierDossier(dossier.id, { statut_production: nouveauStatut });
       afficherSucces(
-        `Statut du dossier mis à jour : ${LIBELLES_STATUT_PRODUCTION[nouveauStatut] || nouveauStatut}.`
+        t("dossierDetail.statutMisAJour", { statut: tRef("statutsProduction", nouveauStatut, LIBELLES_STATUT_PRODUCTION) })
       );
       charger();
     } catch {
-      setErreur("Impossible de mettre à jour le statut du dossier.");
+      setErreur(t("dossierDetail.erreurStatut"));
     } finally {
       setEnCours(false);
     }
@@ -324,11 +332,11 @@ export default function DossierDetailPage() {
     setErreur("");
     try {
       await creerEtape({ dossier: dossier.id, libelle: nouvelleEtape });
-      afficherSucces("Étape ajoutée au dossier avec succès.");
+      afficherSucces(t("dossierDetail.etapeAjoutee"));
       setNouvelleEtape("");
       charger();
     } catch {
-      setErreur("Impossible d'ajouter cette étape.");
+      setErreur(t("dossierDetail.erreurAjoutEtape"));
     } finally {
       setEnCours(false);
     }
@@ -350,12 +358,52 @@ export default function DossierDetailPage() {
         temps_reel: valeurs.temps_reel,
         statut: valeurs.statut || "EXECUTEE",
       });
-      afficherSucces("Temps réel enregistré pour cette opération.");
+      afficherSucces(t("dossierDetail.tempsEnregistre"));
       setFormulaireExecution((f) => ({ ...f, [ligneOperationDevis.id]: {} }));
       chargerExecutions();
     } catch (err) {
       const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : "Impossible d'enregistrer ce temps réel.");
+      setErreur(donnees ? JSON.stringify(donnees) : t("dossierDetail.erreurTempsReel"));
+    } finally {
+      setExecutionEnCours(null);
+    }
+  };
+
+  // P3.6 : correction du temps réel / du statut d'une exécution déjà saisie.
+  // Le serializer verrouille dossier, ligne d'opération et poste : seules les
+  // valeurs saisies à tort sont rectifiables (RG35).
+  const ouvrirCorrectionExecution = (execution) => {
+    setErreur("");
+    setExecutionEnCorrection(execution.id);
+    setFormulaireCorrection({
+      temps_reel: String(execution.temps_reel ?? ""),
+      statut: execution.statut || "EXECUTEE",
+    });
+  };
+
+  const annulerCorrectionExecution = () => {
+    setExecutionEnCorrection(null);
+    setFormulaireCorrection({});
+  };
+
+  const gererCorrectionExecution = async (execution) => {
+    setErreur("");
+    setExecutionEnCours(execution.id);
+    try {
+      await modifierExecutionOperation(execution.id, {
+        temps_reel: formulaireCorrection.temps_reel,
+        statut: formulaireCorrection.statut,
+      });
+      afficherSucces(t("dossierDetail.executionCorrigee"));
+      annulerCorrectionExecution();
+      chargerExecutions();
+    } catch (err) {
+      const donnees = err.response?.data;
+      setErreur(
+        donnees?.temps_reel?.[0]
+        || donnees?.statut?.[0]
+        || t("dossierDetail.erreurCorrectionExecution")
+      );
     } finally {
       setExecutionEnCours(null);
     }
@@ -366,10 +414,10 @@ export default function DossierDetailPage() {
     setErreur("");
     try {
       await modifierEtape(etapeId, { statut: nouveauStatut });
-      afficherSucces("Statut de l'étape mis à jour avec succès.");
+      afficherSucces(t("dossierDetail.statutEtapeMisAJour"));
       charger();
     } catch {
-      setErreur("Impossible de mettre à jour le statut de cette étape.");
+      setErreur(t("dossierDetail.erreurStatutEtape"));
     } finally {
       setEnCours(false);
     }
@@ -395,8 +443,8 @@ export default function DossierDetailPage() {
       });
       afficherSucces(
         composantId
-          ? "Contrôle du composant enregistré avec succès."
-          : "Contrôle du prix de revient enregistré avec succès."
+          ? t("dossierDetail.controleComposantEnregistre")
+          : t("dossierDetail.controlePrixRevientEnregistre")
       );
       setControles((s) => [...s, donnees]);
     } catch (error) {
@@ -404,7 +452,7 @@ export default function DossierDetailPage() {
         error?.response?.data?.composant?.[0] ||
         error?.response?.data?.dossier?.[0] ||
         error?.response?.data?.non_field_errors?.[0] ||
-        "Impossible d'enregistrer le contrôle du prix de revient.";
+        t("dossierDetail.erreurEnregistrementControle");
       setErreursControle((s) => ({ ...s, [cle]: detail }));
     } finally {
       setEnCours(false);
@@ -416,14 +464,14 @@ export default function DossierDetailPage() {
       <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, mt: 12 }}>
         <CircularProgress />
         <Typography variant="body2" color="text.secondary">
-          Chargement du dossier…
+          {t("dossierDetail.chargement")}
         </Typography>
       </Box>
     );
   }
 
   if (!dossier) {
-    return <Alert severity="error">{erreur || "Dossier introuvable."}</Alert>;
+    return <Alert severity="error">{erreur || t("dossierDetail.introuvable")}</Alert>;
   }
 
   const etapes = dossier.etapes || [];
@@ -444,8 +492,8 @@ export default function DossierDetailPage() {
       {/* En-tête de page : pastille + titre + sous-titre, statut en action */}
       <PageHeader
         icone={<FolderOpenIcon />}
-        titre={`Dossier ${dossier.numero_dossier}`}
-        sousTitre={`Suivi de fabrication de la commande ${dossier.commande_numero} — atelier ${dossier.atelier_nom}.`}
+        titre={t("dossierDetail.titre", { numero: dossier.numero_dossier })}
+        sousTitre={t("dossierDetail.sousTitre", { numero: dossier.commande_numero, atelier: dossier.atelier_nom })}
         centre
         taillePastille={28}
         titreVariant="h6"
@@ -453,75 +501,75 @@ export default function DossierDetailPage() {
           <Stack direction="row" spacing={1} alignItems="center">
             <BoutonExport
               surPdf={async () => {
-                const { exporterPDF, metaEdition, colonne, colonnePerso, DATE_FR } = await import("../utils/exportateur");
+                const { exporterPDF, metaEdition, colonne, colonnePerso } = await import("../utils/exportateur");
                 const metas = [
-                  { libelle: "Commande li\u00e9e", valeur: dossier.commande_numero },
-                  { libelle: "Atelier", valeur: dossier.atelier_nom },
-                  { libelle: "Cr\u00e9\u00e9 le", valeur: DATE_FR(dossier.date_creation) },
-                  { libelle: "Avancement", valeur: `${etapesTerminees} / ${etapes.length} \u00e9tape${etapes.length > 1 ? "s" : ""}` },
+                  { libelle: t("dossierDetail.commandeLiee"), valeur: dossier.commande_numero },
+                  { libelle: t("commandes.colonnes.atelier"), valeur: dossier.atelier_nom },
+                  { libelle: t("dossierDetail.export.metaCreeLe"), valeur: formaterDateLongue(dossier.date_creation, locale) },
+                  { libelle: t("dossierDetail.export.metaAvancement"), valeur: `${etapesTerminees} / ${t("dossierDetail.etapes", { n: etapes.length, s: etapes.length > 1 ? "s" : "" })}` },
                 ];
                 await exporterPDF({
                   fichier: `Dossier_${dossier.numero_dossier}_${Date.now()}.pdf`,
-                  titre: `Dossier ${dossier.numero_dossier}`,
-                  sousTitre: `Commande ${dossier.commande_numero} \u2014 ${dossier.atelier_nom}`,
-                  meta: metaEdition(etapes.length, "\u00c9tapes de production"),
+                  titre: t("dossierDetail.titre", { numero: dossier.numero_dossier }),
+                  sousTitre: t("dossierDetail.sousTitre", { numero: dossier.commande_numero, atelier: dossier.atelier_nom }),
+                  meta: metaEdition(etapes.length, t("dossierDetail.export.docEtapesProduction"), t, locale),
                   colonnes: etapes.length > 0 ? [
                     colonnePerso("#", (_, i) => String(i + 1)),
-                    colonne("Libell\u00e9", "libelle", "left"),
-                    colonnePerso("Statut", (e) => LIBELLES_STATUT_ETAPE[e.statut] || e.statut),
-                    colonnePerso("D\u00e9but", (e) => e.date_debut ? DATE_FR(e.date_debut) : "\u2014"),
-                    colonnePerso("Fin", (e) => e.date_fin ? DATE_FR(e.date_fin) : "\u2014"),
+                    colonne(t("dossierDetail.export.colLibelle"), "libelle", "left"),
+                    colonnePerso(t("devisDetail.statut"), (e) => tRef("statutsEtape", e.statut, LIBELLES_STATUT_ETAPE)),
+                    colonnePerso(t("dossierDetail.export.colDebut"), (e) => e.date_debut ? formaterDateLongue(e.date_debut, locale) : "—"),
+                    colonnePerso(t("dossierDetail.export.colFin"), (e) => e.date_fin ? formaterDateLongue(e.date_fin, locale) : "—"),
                   ] : [],
                   lignes: etapes,
                   note: controles.length > 0
-                    ? `Contr\u00f4les de rentabilit\u00e9 : ${controles.length} fiche${controles.length > 1 ? "s" : ""} enregistr\u00e9e${controles.length > 1 ? "s" : ""}.`
+                    ? t("dossierDetail.export.noteControles", { n: controles.length, s: controles.length > 1 ? "s" : "" })
                     : "",
                   signatures: [
-                    { titre: "Chef d'atelier", nom: "" },
-                    { titre: "Agent SDO", nom: "" },
+                    { titre: t("dossierDetail.export.sigChefAtelier"), nom: "" },
+                    { titre: t("dossierDetail.export.sigAgentSdo"), nom: "" },
                   ],
                 });
               }}
               surExcel={async () => {
-                const { exporterExcel, metaEdition, colonne, colonnePerso, DATE_FR, MAINTENANT_FR } = await import("../utils/exportateur");
+                const { exporterExcel, metaEdition, colonne, colonnePerso } = await import("../utils/exportateur");
                 await exporterExcel({
                   fichier: `Dossier_${dossier.numero_dossier}_${Date.now()}.xlsx`,
                   feuilles: [
                     {
-                      nom: "\u00c9tapes", titre: `Dossier ${dossier.numero_dossier}`,
-                      sousTitre: "Avancement de la production",
-                      meta: metaEdition(etapes.length, "\u00c9tapes"),
+                      nom: t("dossierDetail.export.feuilleEtapes"), titre: t("dossierDetail.titre", { numero: dossier.numero_dossier }),
+                      sousTitre: t("dossierDetail.export.sousTitreProduction"),
+                      meta: metaEdition(etapes.length, t("dossierDetail.export.feuilleEtapes"), t, locale),
                       colonnes: [
                         colonnePerso("#", (_, i) => String(i + 1)),
-                        colonne("Libell\u00e9", "libelle", "left"),
-                        colonnePerso("Statut", (e) => LIBELLES_STATUT_ETAPE[e.statut] || e.statut),
-                        colonnePerso("D\u00e9but", (e) => e.date_debut ? DATE_FR(e.date_debut) : "\u2014"),
-                        colonnePerso("Fin", (e) => e.date_fin ? DATE_FR(e.date_fin) : "\u2014"),
+                        colonne(t("dossierDetail.export.colLibelle"), "libelle", "left"),
+                        colonnePerso(t("devisDetail.statut"), (e) => tRef("statutsEtape", e.statut, LIBELLES_STATUT_ETAPE)),
+                        colonnePerso(t("dossierDetail.export.colDebut"), (e) => e.date_debut ? formaterDateLongue(e.date_debut, locale) : "—"),
+                        colonnePerso(t("dossierDetail.export.colFin"), (e) => e.date_fin ? formaterDateLongue(e.date_fin, locale) : "—"),
                       ],
                       lignes: etapes,
                     },
                     {
-                      nom: "Contr\u00f4les", titre: "Analyse de rentabilit\u00e9",
-                      sousTitre: `Dossier ${dossier.numero_dossier}`,
-                      meta: metaEdition(controles.length, "Fiches de contr\u00f4le"),
+                      nom: t("dossierDetail.export.feuilleControles"), titre: t("dossierDetail.export.titreRentabilite"),
+                      sousTitre: t("dossierDetail.titre", { numero: dossier.numero_dossier }),
+                      meta: metaEdition(controles.length, t("dossierDetail.export.docFichesControle"), t, locale),
                       colonnes: controles.length > 0 ? [
-                        colonnePerso("Composant", (c) => c.composant_designation || "Global", "left"),
-                        colonnePerso("Co\u00fbt estim\u00e9", (c) => `${Number(c.cout_estime_comparaison).toLocaleString("fr-FR")} Ar`, "right"),
-                        colonnePerso("Co\u00fbt r\u00e9el", (c) => `${Number(c.cout_reel_total).toLocaleString("fr-FR")} Ar`, "right"),
-                        colonnePerso("Marge r\u00e9elle", (c) => `${c.marge_reelle_pourcentage}%`, "right"),
-                        colonnePerso("Marge cible", (c) => `${c.marge_cible_pourcentage}%`, "right"),
-                        colonnePerso("R\u00e9sultat", (c) => LIBELLES_RESULTAT_CONTROLE[c.resultat] || c.resultat),
+                        colonnePerso(t("dossierDetail.export.colComposant"), (c) => c.composant_designation || t("dossierDetail.global"), "left"),
+                        colonnePerso(t("dossierDetail.export.colCoutEstime"), (c) => formaterMontant(c.cout_estime_comparaison, locale), "right"),
+                        colonnePerso(t("dossierDetail.export.colCoutReel"), (c) => formaterMontant(c.cout_reel_total, locale), "right"),
+                        colonnePerso(t("dossierDetail.export.colMargeReelle"), (c) => `${c.marge_reelle_pourcentage}%`, "right"),
+                        colonnePerso(t("dossierDetail.export.colMargeCible"), (c) => `${c.marge_cible_pourcentage}%`, "right"),
+                        colonnePerso(t("dossierDetail.export.colResultat"), (c) => tRef("resultatsControle", c.resultat, LIBELLES_RESULTAT_CONTROLE)),
                       ] : [],
                       lignes: controles,
                     },
                   ],
                 });
               }}
-              libelle="Exporter"
+              libelle={t("commun.exporter")}
               taille="small"
             />
             <Chip
-              label={LIBELLES_STATUT_PRODUCTION[dossier.statut_production] || dossier.statut_production}
+              label={tRef("statutsProduction", dossier.statut_production, LIBELLES_STATUT_PRODUCTION)}
               color={COULEURS_STATUT[dossier.statut_production] || "default"}
               size="small"
             />
@@ -538,37 +586,37 @@ export default function DossierDetailPage() {
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <ElementInfo
                 icone={<AssignmentIcon sx={{ fontSize: 18 }} />}
-                libelle="Commande liée"
+                libelle={t("dossierDetail.commandeLiee")}
                 valeur={dossier.commande_numero}
               />
             </Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <ElementInfo
                 icone={<BusinessIcon sx={{ fontSize: 18 }} />}
-                libelle="Atelier"
+                libelle={t("commandes.colonnes.atelier")}
                 valeur={dossier.atelier_nom}
               />
             </Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <ElementInfo
                 icone={<EventIcon sx={{ fontSize: 18 }} />}
-                libelle="Créé le"
-                valeur={formaterDate(dossier.date_creation)}
+                libelle={t("dossierDetail.creeLe")}
+                valeur={formaterDate(dossier.date_creation, locale)}
               />
             </Grid>
             <Grid size={{ xs: 12, sm: 6, md: 3 }}>
               <ElementInfo
                 icone={<FactCheckIcon sx={{ fontSize: 18 }} />}
-                libelle="Avancement"
-                valeur={`${etapesTerminees} / ${etapes.length} étape${etapes.length > 1 ? "s" : ""}`}
+                libelle={t("dossierDetail.avancement")}
+                valeur={`${etapesTerminees} / ${t("dossierDetail.etapes", { n: etapes.length, s: etapes.length > 1 ? "s" : "" })}`}
               />
             </Grid>
             {dossier.date_cloture && (
               <Grid size={{ xs: 12, sm: 6, md: 3 }}>
                 <ElementInfo
                   icone={<EventIcon sx={{ fontSize: 18 }} />}
-                  libelle="Clôturé le"
-                  valeur={formaterDate(dossier.date_cloture)}
+                  libelle={t("dossierDetail.clotureLe")}
+                  valeur={formaterDate(dossier.date_cloture, locale)}
                 />
               </Grid>
             )}
@@ -579,7 +627,7 @@ export default function DossierDetailPage() {
               <Divider sx={{ my: 2.5 }} />
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                 <Typography variant="subtitle2" color="text.secondary">
-                  Faire évoluer le dossier :
+                  {t("dossierDetail.faireEvolver")}
                 </Typography>
                 {["CREE", "EN_COURS", "TERMINE"].map((statut) => (
                   <Button
@@ -589,7 +637,7 @@ export default function DossierDetailPage() {
                     disabled={enCours}
                     onClick={() => setConfirmationStatutDossier(statut)}
                   >
-                    {LIBELLES_STATUT_PRODUCTION[statut]}
+                    {tRef("statutsProduction", statut, LIBELLES_STATUT_PRODUCTION)}
                   </Button>
                 ))}
               </Stack>
@@ -603,7 +651,7 @@ export default function DossierDetailPage() {
         <CardContent>
           <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              Avancement de la production
+              {t("dossierDetail.titreAvancement")}
             </Typography>
             {etapes.length > 0 && (
               <Chip
@@ -662,22 +710,22 @@ export default function DossierDetailPage() {
                         onChange={(e) => gererChangementStatutEtape(etape.id, e.target.value)}
                         sx={{ minWidth: 140, flexShrink: 0 }}
                       >
-                        {Object.entries(LIBELLES_STATUT_ETAPE).map(([code, libelle]) => (
+                        {Object.keys(LIBELLES_STATUT_ETAPE).map((code) => (
                           <MenuItem key={code} value={code}>
-                            {libelle}
+                            {tRef("statutsEtape", code, LIBELLES_STATUT_ETAPE)}
                           </MenuItem>
                         ))}
                       </TextField>
                     ) : (
                       <Chip
-                        label={LIBELLES_STATUT_ETAPE[etape.statut] || etape.statut}
+                        label={tRef("statutsEtape", etape.statut, LIBELLES_STATUT_ETAPE)}
                         size="small"
                         color={traitement.chip}
                       />
                     )}
                   </Stack>
                   <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, mt: 0.5, display: "block" }}>
-                    Début : {formaterDate(etape.date_debut)} · Fin : {formaterDate(etape.date_fin)}
+                    {t("dossierDetail.debutFin", { debut: formaterDate(etape.date_debut, locale), fin: formaterDate(etape.date_fin, locale) })}
                   </Typography>
                 </Box>
               </Box>
@@ -687,7 +735,7 @@ export default function DossierDetailPage() {
           {etapes.length === 0 && (
             <Box sx={{ textAlign: "center", py: 4 }}>
               <Typography color="text.secondary">
-                Aucune étape enregistrée pour ce dossier.
+                {t("dossierDetail.aucuneEtape")}
               </Typography>
             </Box>
           )}
@@ -697,14 +745,14 @@ export default function DossierDetailPage() {
               <Divider sx={{ my: 2.5 }} />
               <Box component="form" onSubmit={gererAjoutEtape} sx={{ display: "flex", gap: 1 }}>
                 <TextField
-                  label="Nouvelle étape (ex : impression, numérotation...)"
+                  label={t("dossierDetail.nouvelleEtape")}
                   size="small"
                   fullWidth
                   value={nouvelleEtape}
                   onChange={(e) => setNouvelleEtape(e.target.value)}
                 />
                 <Button type="submit" variant="contained" startIcon={<AddIcon />} disabled={enCours}>
-                  Ajouter
+                  {t("dossierDetail.ajouter")}
                 </Button>
               </Box>
             </>
@@ -717,12 +765,12 @@ export default function DossierDetailPage() {
       <Card sx={{ boxShadow: 1, mb: 3 }}>
         <CardContent>
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
-            Suivi des opérations — temps réel (RG35)
+            {t("dossierDetail.titreOperations")}
           </Typography>
 
           {lignesOperationDevis.length === 0 && (
             <Typography color="text.secondary">
-              Aucune gamme d'opération engagée au devis pour ce dossier.
+              {t("dossierDetail.aucuneGammeOperation")}
             </Typography>
           )}
 
@@ -736,27 +784,93 @@ export default function DossierDetailPage() {
               >
                 <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    Opération {ligne.ordre_execution} — {ligne.poste_nom}
+                    {t("dossierDetail.operationLigne", { ordre: ligne.ordre_execution, poste: ligne.poste_nom })}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    Estimé : {ligne.temps_estime} min
+                    {t("dossierDetail.estime", { n: formaterNombre(ligne.temps_estime, locale) })}
                   </Typography>
                 </Stack>
 
                 {execution ? (
-                  <Box sx={{ mt: 0.5 }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                      Temps réel : {execution.temps_reel} min — {LIBELLES_STATUT_EXECUTION[execution.statut] || execution.statut}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                      Saisi par {execution.utilisateur_nom || "—"} le{" "}
-                      {execution.date_saisie ? new Date(execution.date_saisie).toLocaleString("fr-FR") : "—"}
-                    </Typography>
-                  </Box>
+                  executionEnCorrection === execution.id && peutGererProduction ? (
+                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1 }} alignItems="center">
+                      <TextField
+                        label={t("dossierDetail.formTempsReel")}
+                        type="number"
+                        size="small"
+                        inputProps={{ min: 1 }}
+                        value={formulaireCorrection.temps_reel}
+                        onChange={(e) =>
+                          setFormulaireCorrection((f) => ({ ...f, temps_reel: e.target.value }))
+                        }
+                      />
+                      <TextField
+                        select
+                        label={t("devisDetail.statut")}
+                        size="small"
+                        sx={{ minWidth: 140 }}
+                        value={formulaireCorrection.statut}
+                        onChange={(e) =>
+                          setFormulaireCorrection((f) => ({ ...f, statut: e.target.value }))
+                        }
+                      >
+                        {Object.keys(LIBELLES_STATUT_EXECUTION).map((code) => (
+                          <MenuItem key={code} value={code}>
+                            {tRef("statutsExecution", code, LIBELLES_STATUT_EXECUTION)}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={executionEnCours === execution.id}
+                        onClick={annulerCorrectionExecution}
+                      >
+                        {t("commun.annuler")}
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={executionEnCours === execution.id || !formulaireCorrection.temps_reel}
+                        onClick={() => gererCorrectionExecution(execution)}
+                      >
+                        {t("commun.enregistrer")}
+                      </Button>
+                    </Stack>
+                  ) : (
+                    <Box sx={{ mt: 0.5 }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                        {t("dossierDetail.tempsReelLigne", {
+                          n: formaterNombre(execution.temps_reel, locale),
+                          statut: tRef("statutsExecution", execution.statut, LIBELLES_STATUT_EXECUTION),
+                        })}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                        {t("dossierDetail.saisiPar", {
+                          nom: execution.utilisateur_nom || VALEUR_VIDE,
+                          date: execution.date_saisie ? formaterDateHeure(execution.date_saisie, locale) : VALEUR_VIDE,
+                        })}
+                      </Typography>
+                      {peutGererProduction && dossier.statut_production !== "TERMINE" && (
+                        <Stack direction="row" spacing={1} sx={{ mt: 0.5 }}>
+                          <Button
+                            size="small"
+                            color="inherit"
+                            onClick={() => ouvrirCorrectionExecution(execution)}
+                          >
+                            {t("dossierDetail.corrigerExecution")}
+                          </Button>
+                          <Typography variant="caption" color="text.secondary" sx={{ alignSelf: "center" }}>
+                            {t("dossierDetail.aideCorrectionExecution")}
+                          </Typography>
+                        </Stack>
+                      )}
+                    </Box>
+                  )
                 ) : peutGererProduction ? (
                   <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1 }} alignItems="center">
                     <TextField
-                      label="Temps réel (min)"
+                      label={t("dossierDetail.formTempsReel")}
                       type="number"
                       size="small"
                       value={valeursForm.temps_reel || ""}
@@ -768,7 +882,7 @@ export default function DossierDetailPage() {
                     />
                     <TextField
                       select
-                      label="Statut"
+                      label={t("devisDetail.statut")}
                       size="small"
                       sx={{ minWidth: 140 }}
                       value={valeursForm.statut || "EXECUTEE"}
@@ -778,9 +892,11 @@ export default function DossierDetailPage() {
                         }))
                       }
                     >
-                      <MenuItem value="PLANIFIEE">Planifiée</MenuItem>
-                      <MenuItem value="EN_COURS">En cours</MenuItem>
-                      <MenuItem value="EXECUTEE">Exécutée</MenuItem>
+                      {Object.keys(LIBELLES_STATUT_EXECUTION).map((code) => (
+                        <MenuItem key={code} value={code}>
+                          {tRef("statutsExecution", code, LIBELLES_STATUT_EXECUTION)}
+                        </MenuItem>
+                      ))}
                     </TextField>
                     <Button
                       size="small"
@@ -788,12 +904,12 @@ export default function DossierDetailPage() {
                       disabled={executionEnCours === ligne.id}
                       onClick={() => gererSaisieExecution(ligne)}
                     >
-                      Enregistrer
+                      {t("commun.enregistrer")}
                     </Button>
                   </Stack>
                 ) : (
                   <Typography variant="caption" color="text.secondary">
-                    Pas encore exécutée.
+                    {t("dossierDetail.pasEncoreExecutee")}
                   </Typography>
                 )}
               </Box>
@@ -810,12 +926,12 @@ export default function DossierDetailPage() {
               <PastilleIcone icone={<FactCheckIcon sx={{ fontSize: 18 }} />} taille={32} />
               <Box>
                 <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-                  Contrôle du prix de revient
+                  {t("dossierDetail.titreControle")}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {lignesDevis.length > 0
-                    ? "Analyse de rentabilité composant par composant, comparée aux LigneDevis prévisionnelles (RG28)."
-                    : "Fiche d'analyse de rentabilité générée à la clôture du dossier (RG23, RG24)."}
+                    ? t("dossierDetail.controleParComposant")
+                    : t("dossierDetail.controleGlobal")}
                 </Typography>
               </Box>
             </Stack>
@@ -845,11 +961,11 @@ export default function DossierDetailPage() {
                         sx={{ mb: 1.5 }}
                       >
                         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                          Composant {ligne.composant_ordre} — {ligne.composant_designation}
+                          {t("dossierDetail.composantLigne", { ordre: ligne.composant_ordre, designation: ligne.composant_designation })}
                         </Typography>
                         {controle && (
                           <Chip
-                            label={LIBELLES_RESULTAT_CONTROLE[controle.resultat] || controle.resultat}
+                            label={tRef("resultatsControle", controle.resultat, LIBELLES_RESULTAT_CONTROLE)}
                             color={COULEURS_RESULTAT_CONTROLE[controle.resultat] || "default"}
                             size="small"
                           />
@@ -857,7 +973,7 @@ export default function DossierDetailPage() {
                       </Stack>
                       {ligne.remarque && (
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.5, fontStyle: "italic" }}>
-                          Remarque (RG30) : {ligne.remarque}
+                          {t("dossierDetail.remarqueLigne", { remarque: ligne.remarque })}
                         </Typography>
                       )}
                       {controle ? (
@@ -876,7 +992,7 @@ export default function DossierDetailPage() {
                         />
                       ) : (
                         <Typography variant="body2" color="text.secondary">
-                          Le contrôle de ce composant n'a pas encore été établi.
+                          {t("dossierDetail.controleNonEtabli")}
                         </Typography>
                       )}
                     </Box>
@@ -903,7 +1019,7 @@ export default function DossierDetailPage() {
               ) : (
                 <Box sx={{ textAlign: "center", py: 3 }}>
                   <Typography color="text.secondary">
-                    Le contrôle du prix de revient n'a pas encore été établi pour ce dossier.
+                    {t("dossierDetail.controleDossierNonEtabli")}
                   </Typography>
                 </Box>
               )
@@ -915,19 +1031,19 @@ export default function DossierDetailPage() {
       {/* Dialogue : changement de statut du dossier */}
       <ConfirmDialog
         ouvert={Boolean(confirmationStatutDossier)}
-        titre="Faire évoluer le dossier ?"
+        titre={t("dossierDetail.dialogueTitre")}
         icone={<FolderOpenIcon sx={{ fontSize: 24 }} />}
         couleur={confirmationStatutDossier === "TERMINE" ? "success" : confirmationStatutDossier === "EN_COURS" ? "warning" : "primary"}
-        texteConfirmer={confirmationStatutDossier ? LIBELLES_STATUT_PRODUCTION[confirmationStatutDossier] || "Confirmer" : "Confirmer"}
+        texteConfirmer={confirmationStatutDossier ? tRef("statutsProduction", confirmationStatutDossier, LIBELLES_STATUT_PRODUCTION) : t("commun.confirmer")}
         enCours={enCours}
         onConfirmer={() => gererChangementStatutDossier(confirmationStatutDossier)}
         onAnnuler={() => setConfirmationStatutDossier(null)}
         message={
           confirmationStatutDossier === "EN_COURS"
-            ? "Le dossier passera « En cours » et la commande associée passera au statut « En production »."
+            ? t("dossierDetail.dialogueEnCours")
             : confirmationStatutDossier === "TERMINE"
-              ? "Le dossier sera marqué « Terminé », ce qui autorisera l'émission de la facture définitive (RG13)."
-              : "Le dossier repassera « Créé » et la commande associée reviendra au statut « Validée »."
+              ? t("dossierDetail.dialogueTermine")
+              : t("dossierDetail.dialogueCree")
         }
       />
     </Box>
