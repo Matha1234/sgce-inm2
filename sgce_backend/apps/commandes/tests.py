@@ -10,6 +10,7 @@ from apps.catalogue.models import (
     FamilleProduit,
     LigneMatierePremiere,
     LigneOperation,
+    ModificationValeurCatalogue,
     PosteDeCharge,
     Produit,
 )
@@ -75,7 +76,7 @@ class DevisInstancieCatalogueApiTests(TestCase):
             {
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
-                "prix_vente": "500.00",
+                "prix_vente": "400.00",
                 "duree_production": 2,
             },
             format="json",
@@ -91,7 +92,7 @@ class DevisInstancieCatalogueApiTests(TestCase):
             {
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
-                "prix_vente": "500.00",
+                "prix_vente": "400.00",
                 "duree_production": 2,
             },
             format="json",
@@ -112,7 +113,7 @@ class DevisInstancieCatalogueApiTests(TestCase):
             {
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
-                "prix_vente": "500.00",
+                "prix_vente": "400.00",
                 "duree_production": 2,
                 "remarques_lignes": [
                     {"composant": composant.id, "remarque": "Papier recyclé à la demande du client"},
@@ -276,7 +277,7 @@ class ValidationDevisGenereDossierAutomatiquementApiTests(TestCase):
             {
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
-                "prix_vente": "500.00",
+                "prix_vente": "800.00",
                 "duree_production": 2,
             },
             format="json",
@@ -571,7 +572,7 @@ class AnnulationCommandeEtClotureDossierApiTests(TestCase):
             {
                 "commande": commande.id,
                 "produit_catalogue": self.produit.id,
-                "prix_vente": "500.00",
+                "prix_vente": "800.00",
                 "duree_production": 2,
             },
             format="json",
@@ -1163,3 +1164,514 @@ class GardeEcritureProductionApiTests(TestCase):
             self.client.post("/api/dossiers/", {"commande": autre.id}, format="json").status_code,
             201,
         )
+
+
+class PrixVenteBornesMargeApiTests(TestCase):
+    """
+    Correction Ecart A (RG36) : le prix de vente d'un devis catalogue saisi par
+    l'Agent SDO doit respecter la fourchette de marge du produit, verifiee
+    cote serveur a la creation comme a la modification. La convention est la
+    marge SUR LE PRIX DE VENTE, identique au module Controle :
+    marge% = (PV - PR) / PV * 100, d'ou PV = PR / (1 - marge/100).
+
+    Produit de test : 50 exemplaires a 6.00 = prix de revient 300.00,
+    marge 10 % / 30 % -> bornes [333.33 ; 428.58].
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.agent = Utilisateur.objects.create_user(
+            username="agent-bornes", password="x", role=Utilisateur.Role.AGENT_SDO
+        )
+        self.client.force_authenticate(user=self.agent)
+
+        famille = FamilleProduit.objects.create(nom=FamilleProduit.Nom.FEUILLE_VOLANTE)
+        self.produit = Produit.objects.create(
+            famille=famille, nom="Flyer bornes",
+            marge_min=Decimal("10"), marge_max=Decimal("30"),
+        )
+        article = Article.objects.create(designation="Papier bornes", cout_unitaire=Decimal("5.00"))
+        composant = Composant.objects.create(produit=self.produit, ordre=1, designation="Unique")
+        LigneMatierePremiere.objects.create(
+            composant=composant, article=article, quantite_unitaire=Decimal("1.000")
+        )
+        machine = PosteDeCharge.objects.create(nom="Presse bornes", cout_horaire=Decimal("60.00"))
+        LigneOperation.objects.create(
+            composant=composant, poste=machine, libelle="Impression", temps_unitaire=Decimal("1.00")
+        )
+        organisme = OrganismeClient.objects.create(
+            nom="Client bornes", type=OrganismeClient.TypeOrganisme.PARTICULIER
+        )
+        self.commande = Commande.objects.create(organisme=organisme, quantite=50)
+
+    def _creer(self, prix_vente):
+        return self.client.post(
+            "/api/devis/",
+            {
+                "commande": self.commande.id,
+                "produit_catalogue": self.produit.id,
+                "prix_vente": prix_vente,
+                "duree_production": 2,
+            },
+            format="json",
+        )
+
+    def test_bornes_formule_modele(self):
+        """Test unitaire de la formule : marge sur le prix de vente, Decimal."""
+        devis = Devis(produit_catalogue=self.produit, prix_revient=Decimal("300.00"))
+        borne_min, borne_max = devis.bornes_prix_vente()
+        self.assertEqual(borne_min, Decimal("333.33"))  # 300 / 0.9 arrondi vers le bas
+        self.assertEqual(borne_max, Decimal("428.58"))  # 300 / 0.7 arrondi vers le haut
+        self.assertIsInstance(borne_min, Decimal)
+        self.assertIsInstance(borne_max, Decimal)
+
+    def test_bornes_absentes_hors_catalogue(self):
+        devis = Devis(produit_catalogue=None, prix_revient=Decimal("300.00"))
+        self.assertEqual(devis.bornes_prix_vente(), (None, None))
+
+    def test_prix_vente_inferieur_borne_min_refuse(self):
+        reponse = self._creer("300.00")  # marge 0 % < 10 %
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("prix_vente", reponse.data)
+
+    def test_prix_vente_superieur_borne_max_refuse(self):
+        reponse = self._creer("500.00")  # marge 40 % > 30 %
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("prix_vente", reponse.data)
+
+    def test_prix_vente_dans_bande_accepte(self):
+        reponse = self._creer("400.00")  # marge 25 %
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertEqual(reponse.data["prix_revient"], "300.00")
+        self.assertEqual(reponse.data["prix_vente"], "400.00")
+
+    def test_bornes_exposees_en_lecture_seule(self):
+        reponse = self._creer("400.00")
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        # reponse.data porte les objets Python (Decimal) avant rendu JSON.
+        self.assertEqual(Decimal(str(reponse.data["prix_vente_min"])), Decimal("333.33"))
+        self.assertEqual(Decimal(str(reponse.data["prix_vente_max"])), Decimal("428.58"))
+
+    def test_devis_hors_catalogue_non_soumis_aux_bornes(self):
+        """La regle du catalogue ne s'applique pas au hors catalogue : tout prix
+        >= 0 est accepte (le prix de revient est saisi explicitement)."""
+        reponse = self.client.post(
+            "/api/devis/",
+            {
+                "commande": self.commande.id,
+                "prix_revient": "120.00",
+                "prix_vente": "99999.00",
+                "duree_production": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertIsNone(reponse.data["prix_vente_min"])
+        self.assertIsNone(reponse.data["prix_vente_max"])
+
+    def test_modification_prix_vente_hors_bande_refusee(self):
+        cree = self._creer("400.00")
+        self.assertEqual(cree.status_code, 201, cree.data)
+        reponse = self.client.patch(
+            f"/api/devis/{cree.data['id']}/", {"prix_vente": "500.00"}, format="json"
+        )
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("prix_vente", reponse.data)
+
+    def test_modification_prix_vente_dans_bande_acceptee(self):
+        cree = self._creer("400.00")
+        reponse = self.client.patch(
+            f"/api/devis/{cree.data['id']}/", {"prix_vente": "350.00"}, format="json"
+        )
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        self.assertEqual(reponse.data["prix_vente"], "350.00")
+
+
+class OrganismeNifStatApiTests(TestCase):
+    """
+    Correction Ecart B : normalisation (espaces + casse) et dedoublonnage du
+    NIF/STAT. Le champ reste facultatif ; les valeurs vides ne sont pas
+    controlees (plusieurs organismes sans NIF restent autorises).
+    """
+
+    def setUp(self):
+        self.client = APIClient()
+        self.agent = Utilisateur.objects.create_user(
+            username="agent-nif", password="x", role=Utilisateur.Role.AGENT_SDO
+        )
+        self.client.force_authenticate(user=self.agent)
+
+    def _creer(self, nom, nif_stat):
+        return self.client.post(
+            "/api/organismes/",
+            {"nom": nom, "type": "PARTICULIER", "nif_stat": nif_stat},
+            format="json",
+        )
+
+    def test_normalisation_casse_et_espaces(self):
+        reponse = self._creer("Org A", "  ab12  x ")
+        self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertEqual(reponse.data["nif_stat"], "AB12 X")
+
+    def test_doublon_apres_normalisation_refuse(self):
+        cree = self._creer("Org A", "AB12")
+        self.assertEqual(cree.status_code, 201, cree.data)
+        reponse = self._creer("Org B", "  ab12 ")  # meme valeur apres normalisation
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("nif_stat", reponse.data)
+
+    def test_vide_autorise_plusieurs_fois(self):
+        self.assertEqual(self._creer("Org sans NIF 1", "").status_code, 201)
+        self.assertEqual(self._creer("Org sans NIF 2", "   ").status_code, 201)
+
+    def test_modification_exclut_soimeme(self):
+        cree = self._creer("Org A", "Z9")
+        reponse = self.client.patch(
+            f"/api/organismes/{cree.data['id']}/", {"nif_stat": "  z9 "}, format="json"
+        )
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        self.assertEqual(reponse.data["nif_stat"], "Z9")
+
+
+class _DevisCataloguePretALeValidationMixin:
+    """
+    Fixture partagee pour l'audit du processus validation -> dossier -> etapes
+    -> reservation (Chantier n°2). Construit un devis catalogue REELLEMENT
+    instancie (lignes devis + besoin matiere), pret a etre valide.
+
+    Nomenclature : 100 exemplaires, matiere 2.000/article et operation
+    (1 min au poste 60.00/h). Le prix de vente est calcule dynamiquement a
+    partir du prix de revient reel (x1.2 => ~16,7 % de marge, toujours dans la
+    bande 10-30 %) pour que la creation du devis reussisse quelle que soit la
+    part de charges fixes du moteur catalogue.
+    """
+
+    _tag = "test"
+
+    def _construire_devis(self, stock_article):
+        self.client = APIClient()
+        self.agent = Utilisateur.objects.create_user(
+            username=f"agent-{self._tag}", password="x", role=Utilisateur.Role.AGENT_SDO
+        )
+        self.chef = Utilisateur.objects.create_user(
+            username=f"chef-{self._tag}", password="x", role=Utilisateur.Role.CHEF_ATELIER
+        )
+        self.magasinier = Utilisateur.objects.create_user(
+            username=f"mag-{self._tag}", password="x", role=Utilisateur.Role.MAGASINIER
+        )
+        self.client.force_authenticate(user=self.agent)
+
+        self.article = Article.objects.create(
+            designation=f"Papier {self._tag}", cout_unitaire=Decimal("5.00"),
+            quantite_stock=Decimal(stock_article),
+        )
+        famille = FamilleProduit.objects.create(nom=FamilleProduit.Nom.BROCHURE)
+        self.produit = Produit.objects.create(famille=famille, nom=f"Produit {self._tag}")
+        composant = Composant.objects.create(produit=self.produit, ordre=1, designation="Corps")
+        LigneMatierePremiere.objects.create(
+            composant=composant, article=self.article, quantite_unitaire=Decimal("2.000")
+        )
+        poste = PosteDeCharge.objects.create(nom=f"Poste {self._tag}", cout_horaire=Decimal("60.00"))
+        LigneOperation.objects.create(
+            composant=composant, poste=poste, libelle="Impression", temps_unitaire=Decimal("1.00")
+        )
+        organisme = OrganismeClient.objects.create(
+            nom=f"Client {self._tag}", type=OrganismeClient.TypeOrganisme.PARTICULIER
+        )
+        self.commande = Commande.objects.create(organisme=organisme, quantite=100)
+
+        # Besoin matiere total a reserver : 2.000 * 100 = 200.00 unites.
+        self.besoin_matiere = Decimal("200.00")
+        prix_revient = self.produit.calculer_prix_revient(self.commande.quantite)["prix_revient"]
+        prix_vente = (prix_revient * Decimal("1.2")).quantize(Decimal("0.01"))
+
+        cree = self.client.post(
+            "/api/devis/",
+            {
+                "commande": self.commande.id,
+                "produit_catalogue": self.produit.id,
+                "prix_vente": str(prix_vente),
+                "duree_production": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(cree.status_code, 201, cree.data)
+        self.devis_id = cree.data["id"]
+
+
+class ValidationAccesEtReservationApiTests(_DevisCataloguePretALeValidationMixin, TestCase):
+    """Validation : controles d'acces (backend) et parcours nominal avec
+    reservation reelle du stock (RG16, RG4/RG5, RG34)."""
+
+    _tag = "acces"
+
+    def setUp(self):
+        Atelier.objects.create(nom=Atelier.Nom.SPA)
+        self._construire_devis(stock_article="1000.00")
+
+    def _valider(self, user):
+        self.client.force_authenticate(user=user)
+        return self.client.patch(
+            f"/api/devis/{self.devis_id}/", {"valide": True}, format="json"
+        )
+
+    def test_validation_refusee_au_magasinier(self):
+        """RG16 : la validation est reservee a l'Agent SDO, verifiee cote backend."""
+        reponse = self._valider(self.magasinier)
+        self.assertEqual(reponse.status_code, 403)
+        self.assertFalse(Devis.objects.get(pk=self.devis_id).valide)
+
+    def test_validation_refusee_au_chef_atelier(self):
+        reponse = self._valider(self.chef)
+        self.assertEqual(reponse.status_code, 403)
+        self.assertFalse(Devis.objects.get(pk=self.devis_id).valide)
+
+    def test_validation_ok_genere_dossier_etapes_et_reservation(self):
+        reponse = self._valider(self.agent)
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+
+        self.assertTrue(Devis.objects.get(pk=self.devis_id).valide)
+        self.commande.refresh_from_db()
+        self.assertEqual(self.commande.statut, Commande.Statut.VALIDEE)
+        self.assertTrue(hasattr(self.commande, "dossier_fabrication"))
+        dossier = self.commande.dossier_fabrication
+        self.assertTrue(dossier.etapes.exists())
+
+        total_reserve = sum(
+            (m.quantite for m in MouvementStock.objects.filter(dossier=dossier)), Decimal("0")
+        )
+        self.assertEqual(total_reserve, self.besoin_matiere)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.quantite_reservee, self.besoin_matiere)
+
+
+class ValidationRollbackStockInsuffisantApiTests(_DevisCataloguePretALeValidationMixin, TestCase):
+    """Le stock disponible ne doit jamais etre sur-reserve ; un echec de
+    reservation annule TOUTE la validation (transaction), sans laisser de
+    devis valide, de dossier ni de commande VALIDEE."""
+
+    _tag = "stocklow"
+
+    def setUp(self):
+        Atelier.objects.create(nom=Atelier.Nom.SPA)
+        # besoin 200.00, stock 10.00 -> reservation impossible.
+        self._construire_devis(stock_article="10.00")
+
+    def test_validation_rolls_back_quand_le_stock_est_insuffisant(self):
+        reponse = self.client.patch(
+            f"/api/devis/{self.devis_id}/", {"valide": True}, format="json"
+        )
+        self.assertEqual(reponse.status_code, 400, getattr(reponse, "data", None))
+        self.assertFalse(Devis.objects.get(pk=self.devis_id).valide)
+        self.commande.refresh_from_db()
+        self.assertNotEqual(self.commande.statut, Commande.Statut.VALIDEE)
+        self.assertFalse(DossierFabrication.objects.filter(commande=self.commande).exists())
+        self.assertEqual(MouvementStock.objects.filter(article=self.article).count(), 0)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.quantite_reservee, Decimal("0"))
+
+
+class ValidationRollbackSansAtelierApiTests(_DevisCataloguePretALeValidationMixin, TestCase):
+    """Aucun atelier de reference configure : la generation du dossier echoue
+    (RG6) et la transaction annule la validation aussi."""
+
+    _tag = "noatel"
+
+    def setUp(self):
+        # Volontairement AUCUN Atelier cree.
+        self._construire_devis(stock_article="1000.00")
+
+    def test_validation_rolls_back_quand_aucun_atelier(self):
+        reponse = self.client.patch(
+            f"/api/devis/{self.devis_id}/", {"valide": True}, format="json"
+        )
+        self.assertEqual(reponse.status_code, 400, getattr(reponse, "data", None))
+        self.assertFalse(Devis.objects.get(pk=self.devis_id).valide)
+        self.commande.refresh_from_db()
+        self.assertNotEqual(self.commande.statut, Commande.Statut.VALIDEE)
+        self.assertFalse(DossierFabrication.objects.filter(commande=self.commande).exists())
+
+
+class HistoriqueCatalogueEtDevisApiTests(_DevisCataloguePretALeValidationMixin, TestCase):
+    """
+    Module 3 (historique des prix et couts) cote devis : la journalisation des
+    revisions du catalogue ne doit JAMAIS remodeler un devis deja etabli.
+
+    Decisions metier appliquees :
+    - le devis valide conserve ses montants et ses snapshots (RG16, RG39) ;
+    - le brouillon recoit un indicateur de lecture seule signalant que les
+      valeurs de reference ont change, sans aucun recalcul automatique ;
+    - un devis hors catalogue ne peut rien signaler (il n'a pas de valeurs
+      de reference a comparer).
+
+    Le fixture cree article / produit / poste en base sans passer par l'API :
+    le journal est donc vide au debut, ce qui permet de compter exactement les
+    entrees creees par les modifications testees.
+    """
+
+    _tag = "histdev"
+
+    def setUp(self):
+        Atelier.objects.create(nom=Atelier.Nom.SPA)
+        self._construire_devis(stock_article="1000.00")
+        self.admin = Utilisateur.objects.create_user(
+            username=f"admin-{self._tag}", password="x", role=Utilisateur.Role.ADMIN
+        )
+        self.poste = PosteDeCharge.objects.get(nom=f"Poste {self._tag}")
+        self.devis = Devis.objects.get(pk=self.devis_id)
+
+        # Montants et snapshots figes au moment de l'etablissement du devis.
+        self.revient_initial = self.devis.prix_revient
+        self.vente_initiale = self.devis.prix_vente
+        self.cout_matiere_initial = LigneMatiereDevis.objects.filter(
+            ligne_devis__devis=self.devis
+        ).first().cout_estime
+        self.cout_operation_initial = LigneOperationDevis.objects.filter(
+            ligne_devis__devis=self.devis
+        ).first().cout_estime
+        self.assertEqual(ModificationValeurCatalogue.objects.count(), 0)
+
+    # ------------------------------------------------------------- helpers
+
+    def _details_du_devis(self):
+        self.client.force_authenticate(user=self.agent)
+        reponse = self.client.get(f"/api/devis/{self.devis_id}/")
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        return reponse.data["indicateur_catalogue"]
+
+    def _modifier_cout_article(self, nouveau, utilisateur=None):
+        self.client.force_authenticate(user=utilisateur or self.magasinier)
+        return self.client.patch(
+            f"/api/articles/{self.article.id}/",
+            {"cout_unitaire": str(nouveau), "justification": "Nouveau tarif fournisseur"},
+            format="json",
+        )
+
+    def _modifier_cout_poste(self, nouveau):
+        self.client.force_authenticate(user=self.admin)
+        return self.client.patch(
+            f"/api/catalogue/postes-de-charge/{self.poste.id}/",
+            {"cout_horaire": str(nouveau)},
+            format="json",
+        )
+
+    def _modifier_marge_produit(self, marge_min):
+        self.client.force_authenticate(user=self.admin)
+        return self.client.patch(
+            f"/api/catalogue/produits/{self.produit.id}/",
+            {"marge_min": str(marge_min)},
+            format="json",
+        )
+
+    def _asserter_montants_inchanges(self):
+        """Aucun recalcul implicite : les montants engages restent intacts."""
+        self.devis.refresh_from_db()
+        self.assertEqual(self.devis.prix_revient, self.revient_initial)
+        self.assertEqual(self.devis.prix_vente, self.vente_initiale)
+        ligne_matiere = LigneMatiereDevis.objects.filter(
+            ligne_devis__devis=self.devis
+        ).first()
+        self.assertEqual(ligne_matiere.cout_estime, self.cout_matiere_initial)
+        ligne_operation = LigneOperationDevis.objects.filter(
+            ligne_devis__devis=self.devis
+        ).first()
+        self.assertEqual(ligne_operation.cout_estime, self.cout_operation_initial)
+
+    # -------------------------------------------------------------- tests
+
+    def test_devis_valide_conserve_ses_montants_apres_revision_du_catalogue(self):
+        """RG16 : modifier un cout du catalogue apres validation ne touche ni
+        au devis, ni a ses lignes, ni a la reservation deja faite."""
+        valide = self.client.patch(
+            f"/api/devis/{self.devis_id}/", {"valide": True}, format="json"
+        )
+        self.assertEqual(valide.status_code, 200, valide.data)
+
+        self.assertEqual(self._modifier_cout_article(Decimal("8.00")).status_code, 200)
+        self.assertEqual(self._modifier_cout_poste(Decimal("120.00")).status_code, 200)
+
+        self._asserter_montants_inchanges()
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.quantite_reservee, self.besoin_matiere)
+        self.assertEqual(self.article.cout_unitaire, Decimal("8.00"))
+
+        # La revision est bien tracee, mais ne remonte pas sur un devis valide.
+        self.assertEqual(ModificationValeurCatalogue.objects.count(), 2)
+        self.assertIsNone(self._details_du_devis())
+
+    def test_brouillon_signale_les_valeurs_perimees_sans_recalcul(self):
+        """Decision 5 : le brouillon est seulement SIGNALE, jamais recalcule."""
+        indicateur = self._details_du_devis()
+        self.assertEqual(indicateur["a_reviser"], False)
+        self.assertEqual(indicateur["nombre_modifications"], 0)
+
+        self.assertEqual(self._modifier_cout_article(Decimal("8.00")).status_code, 200)
+
+        indicateur = self._details_du_devis()
+        self.assertEqual(indicateur["a_reviser"], True)
+        self.assertEqual(indicateur["nombre_modifications"], 1)
+        self._asserter_montants_inchanges()
+
+    def test_chaque_cible_suivie_signale_le_brouillon(self):
+        """Article, poste ET fourchette de marge du produit deplacent le
+        meme signal : les trois ont servi au chiffrage."""
+        self.assertEqual(self._modifier_cout_article(Decimal("8.00")).status_code, 200)
+        self.assertEqual(self._modifier_cout_poste(Decimal("120.00")).status_code, 200)
+        self.assertEqual(self._modifier_marge_produit(Decimal("15.00")).status_code, 200)
+
+        indicateur = self._details_du_devis()
+        self.assertEqual(indicateur["nombre_modifications"], 3)
+        self.assertEqual(indicateur["a_reviser"], True)
+        self._asserter_montants_inchanges()
+
+    def test_revision_non_significative_ne_declenche_aucun_signal(self):
+        """Renvoyer la valeur courante ne cree aucune entree, donc aucun
+        faux signal de peremption sur les brouillons en cours."""
+        reponse = self._modifier_cout_article(Decimal("5.00"))
+        self.assertEqual(reponse.status_code, 200)
+        self.assertEqual(ModificationValeurCatalogue.objects.count(), 0)
+
+        indicateur = self._details_du_devis()
+        self.assertEqual(indicateur["a_reviser"], False)
+
+    def test_lignes_hors_catalogue_du_devis_ne_sont_pas_comptees(self):
+        """Une revision portant sur un article etranger au chiffrage du devis
+        ne doit pas le faire passer a tort en « a reviser »."""
+        self.client.force_authenticate(user=self.magasinier)
+        cree = self.client.post(
+            "/api/articles/",
+            {"designation": f"Cartonnette {self._tag}", "cout_unitaire": "25.00"},
+            format="json",
+        )
+        self.assertEqual(cree.status_code, 201, cree.data)
+
+        self.assertEqual(ModificationValeurCatalogue.objects.count(), 1)
+        indicateur = self._details_du_devis()
+        self.assertEqual(indicateur["a_reviser"], False)
+        self.assertEqual(indicateur["nombre_modifications"], 0)
+
+    def test_liste_de_commandes_ne_calcule_pas_lindicateur(self):
+        """Le signal n'est evalue que sur la fiche du devis : les listes
+        imbriquent le meme serializer sans couter une requete par devis."""
+        self.assertEqual(self._modifier_cout_article(Decimal("8.00")).status_code, 200)
+
+        self.client.force_authenticate(user=self.agent)
+        reponse = self.client.get(f"/api/commandes/{self.commande.id}/")
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        self.assertIsNone(reponse.data["devis"]["indicateur_catalogue"])
+
+    def test_devis_hors_catalogue_ne_peut_rien_signaler(self):
+        """Pas de produit instance : pas de valeurs de reference, donc pas
+        d'historique a comparer (et aucun rapport invente)."""
+        organisme = OrganismeClient.objects.create(
+            nom=f"Client hors catalogue {self._tag}",
+            type=OrganismeClient.TypeOrganisme.PARTICULIER,
+        )
+        commande_hors_catalogue = Commande.objects.create(organisme=organisme, quantite=10)
+        devis_hors_catalogue = Devis.objects.create(
+            commande=commande_hors_catalogue,
+            prix_revient=Decimal("800.00"),
+            prix_vente=Decimal("1000.00"),
+            duree_production=1,
+        )
+        self.assertIsNone(devis_hors_catalogue.modifications_catalogue_depuis_etablissement())

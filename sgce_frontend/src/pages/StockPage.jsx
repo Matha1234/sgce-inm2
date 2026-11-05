@@ -21,6 +21,7 @@ import {
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import HistoriqueValeursDialog from "../components/common/HistoriqueValeursDialog";
 import BoutonExport from "../components/common/BoutonExport";
 import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
@@ -60,6 +61,9 @@ const COULEUR_TEXTE_ETAT = {
 const ARTICLE_VIDE = {
   designation: "", emplacement_stock: "", classe_comptable: "CLASSE_6", type_papier: "NON_APPLICABLE",
   type_encre: "", type_film: "", unite: "unité", cout_unitaire: "", seuil_securite: "",
+  // Module 3 : motif facultatif de la révision du coût, recopié dans
+  // l'historique par le service d'enregistrement.
+  justification: "",
 };
 
 function normaliser(donnees) {
@@ -95,6 +99,10 @@ export default function StockPage() {
   const [dossiers, setDossiers] = useState([]);
   const [enCoursMouvement, setEnCoursMouvement] = useState(false);
   const [confirmationMouvement, setConfirmationMouvement] = useState(false);
+
+  // Module 3 : historique du coût unitaire, consultable par tout utilisateur
+  // authentifié (colonnes d'action rendues même sans droit de gestion).
+  const [historique, setHistorique] = useState(null);
 
   const charger = () => {
     setChargement(true);
@@ -155,6 +163,7 @@ export default function StockPage() {
       type_papier: article.type_papier || "NON_APPLICABLE",
       type_encre: article.type_encre || "", type_film: article.type_film || "", unite: article.unite,
       cout_unitaire: String(article.cout_unitaire ?? ""), seuil_securite: String(article.seuil_securite ?? ""),
+      justification: "",
     });
     setDialogueArticleOuvert(true);
   };
@@ -169,6 +178,7 @@ export default function StockPage() {
         type_encre: (formulaireArticle.type_encre || "").trim(), type_film: (formulaireArticle.type_film || "").trim(),
         unite: formulaireArticle.unite,
         cout_unitaire: formulaireArticle.cout_unitaire || 0, seuil_securite: formulaireArticle.seuil_securite || 0,
+        justification: (formulaireArticle.justification || "").trim(),
       };
       if (articleEnEdition) await modifierArticle(articleEnEdition.id, donnees);
       else await creerArticle(donnees);
@@ -384,9 +394,7 @@ export default function StockPage() {
                     {t("stock.seuilSecuriteColonne")}
                   </EnTeteTriable>
                   <TableCell align="center" sx={STYLE_EN_TETE}>{t("stock.colonnes.etat")}</TableCell>
-                  {peutGererStock && (
-                    <TableCell align="center" sx={STYLE_EN_TETE}>{t("commun.actions")}</TableCell>
-                  )}
+                  <TableCell align="center" sx={STYLE_EN_TETE}>{t("commun.actions")}</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -492,37 +500,56 @@ export default function StockPage() {
                         </Typography>
                       </TableCell>
 
-                      {/* Actions */}
-                      {peutGererStock && (
-                        <TableCell align="center">
-                          <Stack direction="row" spacing={0.5} justifyContent="center">
-                            <Tooltip title={t("stock.mouvementTitre")}>
-                              <IconButton
-                                size="small"
-                                color="primary"
-                                onClick={() => ouvrirDialogueMouvement(article)}
-                              >
-                                <SwapVertIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                            <Tooltip title={t("stock.modifierFiche")}>
-                              <IconButton
-                                size="small"
-                                onClick={() => ouvrirModificationArticle(article)}
-                              >
-                                <EditOutlinedIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          </Stack>
-                        </TableCell>
-                      )}
+                      {/* Actions : l'historique est ouvert à tous, la gestion
+                          de stock reste réservée au Magasinier et à l'Admin */}
+                      <TableCell align="center">
+                        <Stack direction="row" spacing={0.5} justifyContent="center">
+                          <Tooltip title={t("stock.historiquePrix")}>
+                            <IconButton
+                              size="small"
+                              onClick={() => setHistorique({
+                                cibles: ["ARTICLE_COUT_UNITAIRE"],
+                                cibleId: article.id,
+                                objetNom: article.designation,
+                                valeursCourantes: [{
+                                  libelle: t("stock.coutUnitaire"),
+                                  valeur: `${formaterNombre(article.cout_unitaire, locale)} ${article.unite || ""}`.trim(),
+                                }],
+                              })}
+                            >
+                              <HistoryIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                          {peutGererStock && (
+                            <>
+                              <Tooltip title={t("stock.mouvementTitre")}>
+                                <IconButton
+                                  size="small"
+                                  color="primary"
+                                  onClick={() => ouvrirDialogueMouvement(article)}
+                                >
+                                  <SwapVertIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                              <Tooltip title={t("stock.modifierFiche")}>
+                                <IconButton
+                                  size="small"
+                                  onClick={() => ouvrirModificationArticle(article)}
+                                >
+                                  <EditOutlinedIcon fontSize="small" />
+                                </IconButton>
+                              </Tooltip>
+                            </>
+                          )}
+                        </Stack>
+                      </TableCell>
                     </TableRow>
                   );
                 })}
                 {articlesPaginees.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={peutGererStock ? 8 : 7}
+                      colSpan={8}
                       align="center"
                       sx={{ py: 5, color: "text.secondary" }}
                     >
@@ -658,6 +685,13 @@ export default function StockPage() {
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, seuil_securite: e.target.value }))}
                 fullWidth slotProps={{ htmlInput: { min: 0 } }} />
             </Stack>
+            <TextField
+              label={t("historique.justificationLabel")}
+              helperText={t("historique.justificationAide")}
+              value={formulaireArticle.justification}
+              onChange={(e) => setFormulaireArticle((f) => ({ ...f, justification: e.target.value }))}
+              fullWidth multiline minRows={2}
+            />
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -733,6 +767,15 @@ export default function StockPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <HistoriqueValeursDialog
+        ouvert={Boolean(historique)}
+        onClose={() => setHistorique(null)}
+        cibles={historique?.cibles || []}
+        cibleId={historique?.cibleId}
+        objetNom={historique?.objetNom}
+        valeursCourantes={historique?.valeursCourantes || []}
+      />
 
       <ConfirmDialog
         ouvert={confirmationMouvement}

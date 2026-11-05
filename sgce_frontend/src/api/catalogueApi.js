@@ -20,6 +20,8 @@ export const supprimerComposant = (id) => axiosClient.delete(`/catalogue/composa
 // --- Postes de charge (RG31, ex-machines) ---
 export const listerPostesDeCharge = () => axiosClient.get("/catalogue/postes-de-charge/").then((r) => r.data);
 export const creerPosteDeCharge = (donnees) => axiosClient.post("/catalogue/postes-de-charge/", donnees).then((r) => r.data);
+export const modifierPosteDeCharge = (id, donnees) =>
+  axiosClient.patch(`/catalogue/postes-de-charge/${id}/`, donnees).then((r) => r.data);
 
 // --- Lignes de nomenclature (matière première / opération) ---
 export const creerLigneMatiere = (donnees) =>
@@ -41,3 +43,12 @@ export const estimerPrixRevientCatalogue = (produitId, quantite) =>
 // --- Révision des standards (RG37) — boucle de rétroaction, réservé Admin ---
 export const listerComposantsAReviser = () =>
   axiosClient.get("/catalogue/composants-a-reviser/").then((r) => r.data);
+
+// --- Historique des prix et coûts (module 3) ---
+// Journal en lecture seule : le backend refuse toute écriture directe, le
+// frontend ne propose donc ni création ni suppression. `filtres` accepte cible,
+// cible_id, utilisateur, du, au (dates ISO).
+export const listerHistoriqueValeurs = (filtres = {}) =>
+  axiosClient
+    .get("/catalogue/historique/", { params: filtres })
+    .then((r) => (Array.isArray(r.data) ? r.data : r.data.results || []));

@@ -1,3 +1,14 @@
+"""
+Module Catalogue (API REST).
+
+Les valeurs de prix et de couts portent ici deux responsabilites distinctes :
+la valeur courante (ecriture reservee a l'Administrateur, cf.
+LectureOuAdminMixin) et son historique en lecture seule, consulte par tout
+utilisateur authentifie (module 3).
+"""
+
+from datetime import datetime, time
+
 from rest_framework import generics
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -5,6 +16,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils.dateparse import parse_date
+from django.utils.timezone import make_aware
 
 from apps.utilisateurs.permissions import IsAdmin
 
@@ -13,6 +27,7 @@ from .models import (
     FamilleProduit,
     LigneMatierePremiere,
     LigneOperation,
+    ModificationValeurCatalogue,
     PosteDeCharge,
     Produit,
 )
@@ -21,10 +36,12 @@ from .serializers import (
     FamilleProduitSerializer,
     LigneMatierePremiereSerializer,
     LigneOperationSerializer,
+    ModificationValeurCatalogueSerializer,
     PosteDeChargeSerializer,
     ProduitEstimationInputSerializer,
     ProduitSerializer,
 )
+from .services import historiser, justification_de, relever_valeurs
 
 
 class LectureOuAdminMixin:
@@ -57,12 +74,28 @@ class ProduitListCreateView(LectureOuAdminMixin, generics.ListCreateAPIView):
     )
     serializer_class = ProduitSerializer
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        # Module 3 : la creation d'un produit journalise sa fourchette de marge
+        # initiale (RG36), valeur avant vide. La transaction couvre l'objet et
+        # son entree de journal : la trace ne peut pas faire defaut.
+        produit = serializer.save()
+        historiser(produit, None, self.request.user, justification_de(self.request))
+
 
 class ProduitDetailView(LectureOuAdminMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Produit.objects.select_related("famille").prefetch_related(
         "composants__lignes_matiere_premiere__article", "composants__lignes_operation__poste"
     )
     serializer_class = ProduitSerializer
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        # Le releve doit preceder `save()` : DRF ecrase les attributs de
+        # l'instance en memoire pendant la sauvegarde.
+        avant = relever_valeurs(serializer.instance)
+        produit = serializer.save()
+        historiser(produit, avant, self.request.user, justification_de(self.request))
 
 
 class ComposantListCreateView(LectureOuAdminMixin, generics.ListCreateAPIView):
@@ -79,10 +112,24 @@ class PosteDeChargeListCreateView(LectureOuAdminMixin, generics.ListCreateAPIVie
     queryset = PosteDeCharge.objects.all()
     serializer_class = PosteDeChargeSerializer
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        # Module 3 : le cout horaire initial du poste est journalise.
+        poste = serializer.save()
+        historiser(poste, None, self.request.user, justification_de(self.request))
+
 
 class PosteDeChargeDetailView(LectureOuAdminMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = PosteDeCharge.objects.all()
     serializer_class = PosteDeChargeSerializer
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        # RG37 (boucle de retroaction) : la revision d'un standard est
+        # precisement le cas ou l'on doit pouvoir retrouver la valeur d'avant.
+        avant = relever_valeurs(serializer.instance)
+        poste = serializer.save()
+        historiser(poste, avant, self.request.user, justification_de(self.request))
 
 
 class LigneMatierePremiereListCreateView(LectureOuAdminMixin, generics.ListCreateAPIView):
@@ -103,6 +150,81 @@ class LigneOperationListCreateView(LectureOuAdminMixin, generics.ListCreateAPIVi
 class LigneOperationDetailView(LectureOuAdminMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = LigneOperation.objects.select_related("composant", "poste")
     serializer_class = LigneOperationSerializer
+
+
+class HistoriqueValeursCatalogueView(generics.ListAPIView):
+    """
+    GET /api/catalogue/historique/ - consultation du journal des prix et couts.
+
+    Decision métier confirmée (Phase B, module 3) : la lecture est ouverte a
+    tout utilisateur authentifie. L'Agent SDO a besoin de savoir depuis quand
+    un cout est valable pour chiffrer un devis, le Chef d'atelier pour
+    comprendre un ecart de controle (RG28), le Magasinier pour justifier la
+    revision d'un cout unitaire.
+
+    Aucune vue d'ecriture n'existe pour ce journal : il est alimente
+    uniquement par les modifications autorisees des valeurs courantes, et le
+    modele refuse toute modification ou suppression. Un POST sur cette route
+    repond donc 405 (méthode non autorisee), y compris pour l'Administrateur.
+
+    Filtres : cible (code ou liste separee par virgules), cible_id, du, au
+    (dates ISO « AAAA-MM-JJ »), utilisateur.
+    """
+
+    serializer_class = ModificationValeurCatalogueSerializer
+    permission_classes = [IsAuthenticated]
+
+    def _entier(self, nom):
+        """Parametre de filtre numerique ; une valeur invalide est ignoree."""
+        brut = self.request.query_params.get(nom)
+        if brut is None or brut == "":
+            return None
+        try:
+            return int(brut)
+        except (TypeError, ValueError):
+            return None
+
+    def _borne(self, nom, debut_journee):
+        """
+        Borne de periode exprimee en date simple. La conversion en date-heure
+        avec fuseau evite le lookup `__date`, dont le rendu depend des
+        definitions de fuseau de la base.
+
+        Un parametre mal forme est ignore (comme pour les filtres numeriques)
+        et ne doit jamais faire echouer la consultation : `parse_date()` leve
+        `ValueError` sur les composantes hors plage (mois 13, jour 45) au lieu
+        de renvoyer None.
+        """
+        try:
+            date = parse_date(self.request.query_params.get(nom) or "")
+        except (TypeError, ValueError):
+            return None
+        if date is None:
+            return None
+        heure = time.min if debut_journee else time.max
+        return make_aware(datetime.combine(date, heure))
+
+    def get_queryset(self):
+        queryset = ModificationValeurCatalogue.objects.select_related("modifie_par").all()
+
+        cible = self.request.query_params.get("cible")
+        if cible:
+            queryset = queryset.filter(cible__in=[c for c in cible.split(",") if c])
+
+        for nom, champ in (("cible_id", "cible_id"), ("utilisateur", "modifie_par_id")):
+            valeur = self._entier(nom)
+            if valeur is not None:
+                queryset = queryset.filter(**{champ: valeur})
+
+        borne_basse = self._borne("du", True)
+        if borne_basse is not None:
+            queryset = queryset.filter(date_modification__gte=borne_basse)
+
+        borne_haute = self._borne("au", False)
+        if borne_haute is not None:
+            queryset = queryset.filter(date_modification__lte=borne_haute)
+
+        return queryset
 
 
 class EstimerPrixRevientCatalogueView(APIView):

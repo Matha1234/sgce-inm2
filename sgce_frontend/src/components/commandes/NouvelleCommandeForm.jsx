@@ -1,17 +1,76 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Alert, Box, Button, Divider, MenuItem, Stack, TextField, Typography,
+  Alert, Autocomplete, Box, Button, MenuItem, Paper, Stack, TextField, Typography,
 } from "@mui/material";
 import AddCircleOutlinedIcon from "@mui/icons-material/AddCircleOutlined";
 
-import { creerCommande, creerOrganisme, listerOrganismes } from "../../api/commandesApi";
+import {
+  creerCommande, creerClient, creerOrganisme, listerClients, listerOrganismes,
+  suggererClientsParNom, suggererOrganismesParNom,
+} from "../../api/commandesApi";
 import { useNotifier } from "../common/Notifier";
 import { useLangue } from "../../i18n/LangueProvider";
-import { LIBELLES_NATURE_COMMANDE } from "../../constants/roles";
+
+// Cache module, volontairement hors du composant : la modale se demonte a
+// chaque fermeture, un state React serait donc vide a chaque ouverture —
+// c'est ce qui rendait les listes deroulantes « lentes » (deux allers-retours
+// Oracle a chaque clic sur « Nouvelle commande »). Avec ce cache, la liste
+// affichée vient de la memoire : selection directe, sans spinner. Une
+// revalidation silencieue en arriere-plan maintient les donnees fraiches
+// (stale-while-revalidate), et les clients de CHAQUE organisme sont
+// precharges des l'ouverture pour que le niveau 2 soit aussi instantane.
+const CACHE_ORGANISMES = { liste: null };
+const CACHE_CLIENTS = new Map(); // organismeId -> tableau de clients
+
+/** Titre de section numerote : reperer d'un coup d'oeil l'ordre organisme →
+ *  client → details de la commande dans la modale. */
+function SectionTitre({ numero, titre, aide }) {
+  return (
+    <Stack direction="row" spacing={1.25} alignItems="flex-start" sx={{ mb: 1.5 }}>
+      <Box
+        sx={{
+          width: 22, height: 22, borderRadius: "50%", flexShrink: 0, mt: 0.25,
+          bgcolor: "primary.main", color: "primary.contrastText",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          fontSize: 13, fontWeight: 700,
+        }}
+      >
+        {numero}
+      </Box>
+      <Box sx={{ minWidth: 0 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
+          {titre}
+        </Typography>
+        {aide && (
+          <Typography variant="caption" color="text.secondary">{aide}</Typography>
+        )}
+      </Box>
+    </Stack>
+  );
+}
+
+/** Champ « libellé sus, valeur sous » des fiches récapitulatives : grille
+ *  ordonnée au lieu d'un texte qui s'enroule n'importe comment. */
+function InfoChamp({ libelle, valeur }) {
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontWeight: 600, lineHeight: 1.2 }}>
+        {libelle}
+      </Typography>
+      <Typography variant="body2" sx={{ lineHeight: 1.35 }}>
+        {valeur || "—"}
+      </Typography>
+    </Box>
+  );
+}
 
 /**
  * Contenu du formulaire de création de commande, pensé pour être affiché
  * dans une modale (CommandesListPage) mais réutilisable ailleurs.
+ *
+ * Les deux niveaux (organisme puis client) sont des Autocomplete : on peut
+ * selectionner dans la liste deroulante OU taper le nom directement, la
+ * recherche porte sur nom / NIF-STAT / telephone / email / contact.
  *
  * Props :
  * - onSuccess(commande) : appelé après création réussie
@@ -42,6 +101,28 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
     nom: "", type: "MINISTERE", adresse: "", nif_stat: "", telephone: "", email: "", contact_principal: "",
   });
   const [afficherNouvelOrganisme, setAfficherNouvelOrganisme] = useState(false);
+  // Module 10 : signalement d'une correspondance NIF/STAT avant creation,
+  // et protection contre la double soumission du bouton « Ajouter ».
+  const [correspondanceNif, setCorrespondanceNif] = useState(null);
+  const [enCoursOrganisme, setEnCoursOrganisme] = useState(false);
+  // Module 11 (§9) : fiche synthetique de l'organisme retenu — l'agent doit
+  // savoir pour qui il commande. La recherche dans la liste deroulante est
+  // portee par l'Autocomplete (selection ET frappe du nom directement).
+  // §7 : propositions basees sur le nom, signalees sans jamais bloquer.
+  const [suggestionsNom, setSuggestionsNom] = useState([]);
+
+  // Module 12 : deuxieme niveau — le client rattache a l'organisme selectionne.
+  // Liste chargee depuis le backend par ?organisme=<id> reel (spec §4), jamais
+  // un filtre frontend seul ; changement d'organisme reinitialise le client.
+  const [clients, setClients] = useState([]);
+  const [clientId, setClientId] = useState("");
+  const [afficherNouveauClient, setAfficherNouveauClient] = useState(false);
+  const [nouveauClient, setNouveauClient] = useState({
+    nom: "", nif_stat: "", adresse: "", telephone: "", email: "", contact_responsable: "",
+  });
+  const [correspondanceClientNif, setCorrespondanceClientNif] = useState(null);
+  const [suggestionsClientNom, setSuggestionsClientNom] = useState([]);
+  const [enCoursClient, setEnCoursClient] = useState(false);
 
   const [nature, setNature] = useState("STANDARDISEE");
   const [typeDocument, setTypeDocument] = useState("AUTRE");
@@ -52,26 +133,229 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
 
   const [erreur, setErreur] = useState("");
   const [enCours, setEnCours] = useState(false);
+  // Les listes proviennent du cache module : jamais d'état « chargement »
+  // visible, le rendu est direct. Le reseau ne sert qu'a rafraichir
+  // silencieusement l'arriere-plan (stale-while-revalidate).
 
   useEffect(() => {
+    if (CACHE_ORGANISMES.liste) {
+      setOrganismes(CACHE_ORGANISMES.liste);
+    } else {
+      // Premier ouverture : on affiche des la reponse, puis on precharge les
+      // clients de chaque organisme pour que le niveau 2 reste instantane.
+      listerOrganismes()
+        .then((d) => {
+          const liste = Array.isArray(d) ? d : d.results || [];
+          CACHE_ORGANISMES.liste = liste;
+          setOrganismes(liste);
+          liste.forEach((org) => {
+            if (CACHE_CLIENTS.has(org.id)) return;
+            listerClients({ organisme: org.id })
+              .then((dc) => CACHE_CLIENTS.set(
+                org.id, Array.isArray(dc) ? dc : dc?.results || []
+              ))
+              .catch(() => {});
+          });
+        })
+        .catch(() => setErreur(t("commandes.form.erreurOrganismes")));
+      return;
+    }
+    // Revalidation silencieuse : le cache s'aligne sans toucher au rendu.
     listerOrganismes()
-      .then((d) => setOrganismes(Array.isArray(d) ? d : d.results || []))
-      .catch(() => setErreur(t("commandes.form.erreurOrganismes")));
+      .then((d) => {
+        const liste = Array.isArray(d) ? d : d.results || [];
+        CACHE_ORGANISMES.liste = liste;
+        setOrganismes((courant) => (
+          courant.length === liste.length ? courant : liste
+        ));
+      })
+      .catch(() => {});
   }, []);
 
+  // Module 12 (§4) : des que l'organisme change, on reinitialise completement le
+  // niveau client (choix, recherche, formulaires d'ajout) puis on recharge depuis
+  // le backend la liste des clients de ce seul organisme. Ainsi aucun client d'un
+  // ancien organisme ne peut rester selectionne par erreur.
+  useEffect(() => {
+    setClientId("");
+    setAfficherNouveauClient(false);
+    setNouveauClient({ nom: "", nif_stat: "", adresse: "", telephone: "", email: "", contact_responsable: "" });
+    setCorrespondanceClientNif(null);
+    setSuggestionsClientNom([]);
+    if (!organismeId) {
+      setClients([]);
+      return;
+    }
+    // Choix direct : la liste des clients provient du cache precharge (voir
+    // tete de fichier) ; si l'organisme est inedit, on le recharge en
+    // arriere-plan sans etat de chargement visible.
+    const enCache = CACHE_CLIENTS.get(organismeId);
+    setClients(enCache || []);
+    if (enCache) return;
+    listerClients({ organisme: organismeId })
+      .then((d) => {
+        const liste = Array.isArray(d) ? d : d.results || [];
+        CACHE_CLIENTS.set(organismeId, liste);
+        setClients(liste);
+      })
+      .catch(() => setClients([]));
+  }, [organismeId]);
+
+  const verifierCorrespondanceNif = async () => {
+    const valeur = nouvelOrganisme.nif_stat.trim();
+    if (!valeur) {
+      setCorrespondanceNif(null);
+      return;
+    }
+    try {
+      // Recherche backend normalisee : trouve aussi les clients enregistres
+      // avant la normalisation. Le frontend ne fait que signaler ; la
+      // veritable protection contre les doublons reste cote serveur (§3.2).
+      const d = await listerOrganismes({ nif_stat: valeur });
+      const liste = Array.isArray(d) ? d : d.results || [];
+      setCorrespondanceNif(liste.length > 0 ? liste[0] : null);
+    } catch {
+      setCorrespondanceNif(null);
+    }
+  };
+
+  const verifierNomSimilaire = async () => {
+    const valeur = nouvelOrganisme.nom.trim();
+    if (!valeur) {
+      setSuggestionsNom([]);
+      return;
+    }
+    try {
+      const d = await suggererOrganismesParNom(valeur);
+      const liste = Array.isArray(d) ? d : d.results || [];
+      setSuggestionsNom(liste.slice(0, 3));
+    } catch {
+      setSuggestionsNom([]);
+    }
+  };
+
   const gererCreationOrganisme = async () => {
+    if (enCoursOrganisme) return;
     if (!nouvelOrganisme.nom.trim()) return;
+    setEnCoursOrganisme(true);
     try {
       const organisme = await creerOrganisme(nouvelOrganisme);
-      setOrganismes((liste) => [...liste, organisme]);
+      setOrganismes((liste) => {
+        const maj = [...liste, organisme];
+        CACHE_ORGANISMES.liste = maj;
+        return maj;
+      });
+      CACHE_CLIENTS.set(organisme.id, []);
       setOrganismeId(organisme.id);
       setAfficherNouvelOrganisme(false);
+      setCorrespondanceNif(null);
+      setSuggestionsNom([]);
       setNouvelOrganisme({
         nom: "", type: "MINISTERE", adresse: "", nif_stat: "", telephone: "", email: "", contact_principal: "",
       });
       afficherSucces(t("commandes.form.succesOrganisme", { nom: organisme.nom }));
+    } catch (err) {
+      // Afficher la raison reelle renvoyee par le backend (doublon NIF/STAT
+      // normalise, champ trop long...) plutot qu'un message generique.
+      const messages = err.response?.data?.nif_stat || err.response?.data?.nom;
+      setErreur(
+        Array.isArray(messages) && messages[0]
+          ? messages[0]
+          : t("commandes.form.erreurOrganisme")
+      );
+      verifierCorrespondanceNif();
+    } finally {
+      setEnCoursOrganisme(false);
+    }
+  };
+
+  // ---- Filtrage commun des deux listes deroulantes (organisme, puis client)
+  // La recherche tape sur les champs identifiants, comme le faisait le champ
+  // de recherche separe : l'Autocomplete remplace select + champ de recherche.
+  const filtrerMultiplesChamps = (options, { inputValue }) => {
+    const q = inputValue.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((o) =>
+      [o.nom, o.nif_stat, o.telephone, o.email, o.contact_principal, o.contact_responsable]
+        .filter(Boolean)
+        .some((champ) => String(champ).toLowerCase().includes(q))
+    );
+  };
+
+  const organismeSelectionne = useMemo(
+    () => organismes.find((org) => String(org.id) === String(organismeId)) || null,
+    [organismes, organismeId]
+  );
+
+  // Niveau 2 : la liste `clients` ne contient DEJA que les clients de
+  // l'organisme courant (chargee cote backend, spec §4) ; l'Autocomplete
+  // n'affine que l'affichage de cette liste scopée.
+  const clientSelectionne = useMemo(
+    () => clients.find((c) => String(c.id) === String(clientId)) || null,
+    [clients, clientId]
+  );
+
+  const verifierCorrespondanceClientNif = async () => {
+    const valeur = nouveauClient.nif_stat.trim();
+    if (!valeur || !organismeId) {
+      setCorrespondanceClientNif(null);
+      return;
+    }
+    try {
+      // Recherche normalisee ET scopee a l'organisme : un NIF identique dans un
+      // autre organisme n'est pas un doublon (spec §6).
+      const d = await listerClients({ nif_stat: valeur, organisme: organismeId });
+      const liste = Array.isArray(d) ? d : d.results || [];
+      setCorrespondanceClientNif(liste.length > 0 ? liste[0] : null);
     } catch {
-      setErreur(t("commandes.form.erreurOrganisme"));
+      setCorrespondanceClientNif(null);
+    }
+  };
+
+  const verifierNomClientSimilaire = async () => {
+    const valeur = nouveauClient.nom.trim();
+    if (!valeur || !organismeId) {
+      setSuggestionsClientNom([]);
+      return;
+    }
+    try {
+      const d = await suggererClientsParNom(valeur, organismeId);
+      const liste = Array.isArray(d) ? d : d.results || [];
+      setSuggestionsClientNom(liste.slice(0, 3));
+    } catch {
+      setSuggestionsClientNom([]);
+    }
+  };
+
+  const gererCreationClient = async () => {
+    if (enCoursClient) return;
+    if (!nouveauClient.nom.trim() || !organismeId) return;
+    setEnCoursClient(true);
+    try {
+      // Le rattachement est porte par l'organisme deja selectionne : l'agent ne
+      // le re-selectionne pas (spec §5). Le backend verifie organisme + appartenance.
+      const client = await creerClient({ ...nouveauClient, organisme: organismeId });
+      setClients((liste) => {
+        const maj = [...liste, client];
+        CACHE_CLIENTS.set(organismeId, maj);
+        return maj;
+      });
+      setClientId(client.id);
+      setAfficherNouveauClient(false);
+      setCorrespondanceClientNif(null);
+      setSuggestionsClientNom([]);
+      setNouveauClient({ nom: "", nif_stat: "", adresse: "", telephone: "", email: "", contact_responsable: "" });
+      afficherSucces(t("commandes.form.succesClient", { nom: client.nom }));
+    } catch (err) {
+      const messages = err.response?.data?.nif_stat || err.response?.data?.nom;
+      setErreur(
+        Array.isArray(messages) && messages[0]
+          ? messages[0]
+          : t("commandes.form.erreurClient")
+      );
+      verifierCorrespondanceClientNif();
+    } finally {
+      setEnCoursClient(false);
     }
   };
 
@@ -88,6 +372,10 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
     try {
       const commande = await creerCommande({
         organisme: organismeId,
+        // Module 12 : client eventuellement precise au sein de l'organisme.
+        // Null si l'agent ne choisit pas de niveau client : la commande reste
+        // valable (contrat des Modules 5 a 11 preserve).
+        client: clientId || null,
         nature,
         type_document: typeDocument,
         quantite: Number(quantite),
@@ -116,24 +404,67 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
     <Box component="form" onSubmit={gererSoumission} noValidate>
       {erreur && <Alert severity="error" sx={{ mb: 2 }}>{erreur}</Alert>}
 
-      <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-        {t("commandes.form.client")}
-      </Typography>
-      <TextField
-        select
-        label={t("commandes.form.organismeClient")}
-        fullWidth
-        margin="dense"
-        value={organismeId}
-        onChange={(e) => setOrganismeId(e.target.value)}
-        required
-      >
-        {organismes.map((org) => (
-          <MenuItem key={org.id} value={org.id}>
-            {org.nom}
-          </MenuItem>
-        ))}
-      </TextField>
+      {/* ═══ Niveau 1 : organisme client — selection OU frappe du nom ═══ */}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2, borderRadius: 2 }}>
+        <SectionTitre numero={1} titre={t("commandes.form.organismeClient")} />
+        <Autocomplete
+          options={organismes}
+          value={organismeSelectionne}
+          onChange={(_, option) => setOrganismeId(option ? option.id : "")}
+          getOptionLabel={(org) => org.nom}
+          isOptionEqualToValue={(org, val) => org.id === val?.id}
+          filterOptions={filtrerMultiplesChamps}
+          noOptionsText={t("commandes.form.aucunOrganismeTrouve")}
+          clearOnBlur
+          blurOnSelect
+          renderOption={(props, org) => (
+            <Box
+              component="li"
+              {...props}
+              key={org.id}
+              sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", py: 0.75 }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{org.nom}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {t(`typesOrganisme.${org.type}`)}
+                {org.nif_stat ? ` · ${org.nif_stat}` : ""}
+              </Typography>
+            </Box>
+          )}
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              label={t("commandes.form.libelleOrganisme")}
+              size="small"
+              margin="dense"
+            />
+          )}
+        />
+
+      {/* Module 11 (§9) : les informations de l'organisme retenu sont affichees
+          clairement, pour eviter de commander pour un doublon ou un homonyme. */}
+      {organismeSelectionne && (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1, bgcolor: "background.paper", border: 1, borderColor: "divider", borderRadius: 1.5 }}>
+          <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700 }}>
+            {t("commandes.form.infosOrganisme")}
+          </Typography>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr 1fr", md: "1fr 1fr 1fr" },
+              gap: 1.25,
+              mt: 0.75,
+            }}
+          >
+            <InfoChamp libelle={t("organismes.colonnes.nom")} valeur={organismeSelectionne.nom} />
+            <InfoChamp libelle={t("commandes.form.type")} valeur={t(`typesOrganisme.${organismeSelectionne.type}`) || organismeSelectionne.type_display} />
+            <InfoChamp libelle={t("organismes.colonnes.nifStat")} valeur={organismeSelectionne.nif_stat} />
+            <InfoChamp libelle={t("organismes.colonnes.telephone")} valeur={organismeSelectionne.telephone} />
+            <InfoChamp libelle={t("organismes.colonnes.email")} valeur={organismeSelectionne.email} />
+            <InfoChamp libelle={t("organismes.colonnes.contact")} valeur={organismeSelectionne.contact_principal} />
+          </Box>
+        </Paper>
+      )}
 
       <Button
         size="small"
@@ -147,78 +478,356 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       {afficherNouvelOrganisme && (
         <Box
           sx={{
-            display: "flex", flexWrap: "wrap", gap: 1, mb: 2, p: 1.5, alignItems: "flex-start",
-            bgcolor: "action.hover", borderRadius: 1.5,
+            mt: 1, p: 1.5, bgcolor: "action.hover", borderRadius: 1.5,
+            border: 1, borderColor: "divider",
           }}
         >
-          <TextField
-            label={t("commandes.form.nomOrganisme")}
-            size="small"
-            sx={{ flex: "1 1 200px" }}
-            value={nouvelOrganisme.nom}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, nom: e.target.value }))}
-          />
-          <TextField
-            select
-            label={t("commandes.form.type")}
-            size="small"
-            value={nouvelOrganisme.type}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, type: e.target.value }))}
-            sx={{ minWidth: 180 }}
+          <Typography variant="overline" sx={{ fontWeight: 700, color: "text.secondary" }}>
+            {t("commandes.form.creerNouvelOrganisme")}
+          </Typography>
+          {/* Grille 2 colonnes : les champs sont regroupes par affinite
+              (identite / coordonnees) au lieu de s'empiler en flex-wrap. */}
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
+              gap: 1.25,
+              mt: 0.5,
+            }}
           >
-            {TYPES_ORGANISME.map((t) => (
-              <MenuItem key={t.value} value={t.value}>
-                {t.label}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            label={t("commandes.form.adresse")}
-            size="small"
-            sx={{ flex: "1 1 200px" }}
-            value={nouvelOrganisme.adresse}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, adresse: e.target.value }))}
-          />
-          <TextField
-            label={t("commandes.form.nifStat")}
-            size="small"
-            sx={{ flex: "1 1 140px" }}
-            value={nouvelOrganisme.nif_stat}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, nif_stat: e.target.value }))}
-          />
-          <TextField
-            label={t("commandes.form.telephone")}
-            size="small"
-            sx={{ flex: "1 1 140px" }}
-            value={nouvelOrganisme.telephone}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, telephone: e.target.value }))}
-          />
-          <TextField
-            label={t("commandes.form.email")}
-            size="small"
-            type="email"
-            sx={{ flex: "1 1 180px" }}
-            value={nouvelOrganisme.email}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, email: e.target.value }))}
-          />
-          <TextField
-            label={t("commandes.form.contactPrincipal")}
-            size="small"
-            sx={{ flex: "1 1 180px" }}
-            value={nouvelOrganisme.contact_principal}
-            onChange={(e) => setNouvelOrganisme((v) => ({ ...v, contact_principal: e.target.value }))}
-          />
-          <Button variant="outlined" onClick={gererCreationOrganisme} sx={{ whiteSpace: "nowrap" }}>
-            {t("commandes.form.ajouter")}
-          </Button>
+            <TextField
+              label={t("commandes.form.nomOrganisme")}
+              size="small"
+              required
+              value={nouvelOrganisme.nom}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, nom: e.target.value }))}
+              onBlur={verifierNomSimilaire}
+            />
+            <TextField
+              select
+              label={t("commandes.form.type")}
+              size="small"
+              value={nouvelOrganisme.type}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, type: e.target.value }))}
+            >
+              {TYPES_ORGANISME.map((option) => (
+                <MenuItem key={option.value} value={option.value}>
+                  {option.label}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label={t("commandes.form.nifStat")}
+              size="small"
+              value={nouvelOrganisme.nif_stat}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, nif_stat: e.target.value }))}
+              onBlur={verifierCorrespondanceNif}
+              helperText={t("organismes.helperNifStat")}
+            />
+            <TextField
+              label={t("commandes.form.telephone")}
+              size="small"
+              value={nouvelOrganisme.telephone}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, telephone: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.email")}
+              size="small"
+              type="email"
+              value={nouvelOrganisme.email}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, email: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.contactPrincipal")}
+              size="small"
+              value={nouvelOrganisme.contact_principal}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, contact_principal: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.adresse")}
+              size="small"
+              sx={{ gridColumn: { sm: "1 / -1" } }}
+              value={nouvelOrganisme.adresse}
+              onChange={(e) => setNouvelOrganisme((v) => ({ ...v, adresse: e.target.value }))}
+            />
+          </Box>
+
+          {correspondanceNif && (
+            <Alert
+              severity="warning"
+              sx={{ mt: 1.25 }}
+              action={
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => {
+                    // La correspondance est suffisante pour proposer, jamais
+                    // pour forcer : l'agent garde la main (ressemblance de
+                    // nom != preuve d'identite, §6).
+                    setOrganismeId(correspondanceNif.id);
+                    setAfficherNouvelOrganisme(false);
+                    setCorrespondanceNif(null);
+                  }}
+                >
+                  {t("organismes.selectionnerClient")}
+                </Button>
+              }
+            >
+              {t("organismes.correspondanceNif", { nom: correspondanceNif.nom })}
+            </Alert>
+          )}
+
+          {/* §7 : un nom semblable est une verification proposee, pas un refus
+              ni une fusion — l'agent peut neanmoins reprendre le client. */}
+          {suggestionsNom.length > 0 && (
+            <Alert
+              severity="info"
+              sx={{ mt: 1.25 }}
+              action={
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => {
+                    setOrganismeId(suggestionsNom[0].id);
+                    setAfficherNouvelOrganisme(false);
+                    setSuggestionsNom([]);
+                  }}
+                >
+                  {t("organismes.selectionnerClient")}
+                </Button>
+              }
+            >
+              {t("organismes.nomProche", {
+                noms: suggestionsNom.map((o) => `« ${o.nom} »`).join(", "),
+              })}
+            </Alert>
+          )}
+
+          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
+            <Button
+              variant="contained"
+              size="small"
+              onClick={gererCreationOrganisme}
+              disabled={enCoursOrganisme}
+            >
+              {enCoursOrganisme ? t("commun.enregistrement") : t("commandes.form.ajouter")}
+            </Button>
+          </Stack>
         </Box>
       )}
+      </Paper>
 
-      <Divider sx={{ my: 2 }} />
+      {/* ═══ Niveau 2 : client de l'organisme — selection OU frappe du nom ═══ */}
+      <Paper variant="outlined" sx={{ p: 2, mb: 2, borderRadius: 2 }}>
+        <SectionTitre
+          numero={2}
+          titre={t("commandes.form.sectionClient")}
+          aide={!organismeId ? t("commandes.form.clientOrganismeRequis") : undefined}
+        />
+        <Autocomplete
+          options={clients}
+          value={clientSelectionne}
+          onChange={(_, option) => setClientId(option ? option.id : "")}
+          getOptionLabel={(c) => c.nom}
+          isOptionEqualToValue={(c, val) => c.id === val?.id}
+          filterOptions={filtrerMultiplesChamps}
+          noOptionsText={
+            !organismeId
+              ? t("commandes.form.clientOrganismeRequis")
+              : t("commandes.form.aucunClientTrouve")
+          }
+          clearOnBlur
+          disabled={!organismeId}
+          blurOnSelect
+          renderOption={(props, c) => (
+            <Box
+              component="li"
+              {...props}
+              key={c.id}
+              sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", py: 0.75 }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>{c.nom}</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {c.nif_stat || c.contact_responsable || c.telephone || "—"}
+              </Typography>
+            </Box>
+          )}
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              label={t("commandes.form.libelleClient")}
+              size="small"
+              margin="dense"
+              helperText={organismeId && clients.length === 0 ? t("clients.aucunPourOrganisme") : undefined}
+            />
+          )}
+        />
 
-      <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-        {t("commandes.form.detailsCommande")}
-      </Typography>
+      {/* Fiche du client retenu, avec son organisme de rattachement bien visible
+          (§7.2) : l'agent doit voir pour quel client precis il commande. */}
+      {clientSelectionne && (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1, bgcolor: "background.paper", border: 1, borderColor: "divider", borderRadius: 1.5 }}>
+          <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700 }}>
+            {t("commandes.form.infosClient")}
+          </Typography>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr 1fr", md: "1fr 1fr 1fr" },
+              gap: 1.25,
+              mt: 0.75,
+            }}
+          >
+            <InfoChamp libelle={t("commandes.form.nomClient")} valeur={clientSelectionne.nom} />
+            <InfoChamp libelle={t("commandes.form.organismeClient")} valeur={clientSelectionne.organisme_nom} />
+            <InfoChamp libelle={t("organismes.colonnes.nifStat")} valeur={clientSelectionne.nif_stat} />
+            <InfoChamp libelle={t("organismes.colonnes.telephone")} valeur={clientSelectionne.telephone} />
+            <InfoChamp libelle={t("organismes.colonnes.email")} valeur={clientSelectionne.email} />
+            <InfoChamp libelle={t("commandes.form.contactResponsable")} valeur={clientSelectionne.contact_responsable} />
+          </Box>
+        </Paper>
+      )}
+
+      {organismeId && (
+        <Button
+          size="small"
+          onClick={() => setAfficherNouveauClient((v) => !v)}
+          startIcon={<AddCircleOutlinedIcon fontSize="small" />}
+          sx={{ mb: 1, mt: 0.5 }}
+        >
+          {afficherNouveauClient ? t("commandes.form.annuler") : t("commandes.form.ajouterNouveauClient")}
+        </Button>
+      )}
+
+      {afficherNouveauClient && organismeId && (
+        <Box
+          sx={{
+            mt: 1, p: 1.5, bgcolor: "action.hover", borderRadius: 1.5,
+            border: 1, borderColor: "divider",
+          }}
+        >
+          <Typography variant="overline" sx={{ fontWeight: 700, color: "text.secondary" }}>
+            {t("commandes.form.ajouterNouveauClient")}
+          </Typography>
+          {/* Rattachement affiche, non re-saisissable : l'organisme est celui
+              deja choisi ci-dessus (spec §5). */}
+          <Alert severity="info" sx={{ py: 0.5, mt: 0.5, mb: 1.25 }}>
+            {t("commandes.form.organismeClient")} : {organismeSelectionne?.nom}
+          </Alert>
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
+              gap: 1.25,
+            }}
+          >
+            <TextField
+              label={t("commandes.form.nomClient")}
+              size="small"
+              required
+              value={nouveauClient.nom}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, nom: e.target.value }))}
+              onBlur={verifierNomClientSimilaire}
+            />
+            <TextField
+              label={t("commandes.form.nifStat")}
+              size="small"
+              value={nouveauClient.nif_stat}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, nif_stat: e.target.value }))}
+              onBlur={verifierCorrespondanceClientNif}
+              helperText={t("commandes.form.helperNifStatClient")}
+            />
+            <TextField
+              label={t("commandes.form.telephone")}
+              size="small"
+              value={nouveauClient.telephone}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, telephone: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.email")}
+              size="small"
+              type="email"
+              value={nouveauClient.email}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, email: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.contactResponsable")}
+              size="small"
+              value={nouveauClient.contact_responsable}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, contact_responsable: e.target.value }))}
+            />
+            <TextField
+              label={t("commandes.form.adresse")}
+              size="small"
+              sx={{ gridColumn: { sm: "1 / -1" } }}
+              value={nouveauClient.adresse}
+              onChange={(e) => setNouveauClient((v) => ({ ...v, adresse: e.target.value }))}
+            />
+          </Box>
+
+          {correspondanceClientNif && (
+            <Alert
+              severity="warning"
+              sx={{ mt: 1.25 }}
+              action={
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => {
+                    setClientId(correspondanceClientNif.id);
+                    setAfficherNouveauClient(false);
+                    setCorrespondanceClientNif(null);
+                  }}
+                >
+                  {t("organismes.selectionnerClient")}
+                </Button>
+              }
+            >
+              {t("commandes.form.correspondanceClientNif", { nom: correspondanceClientNif.nom })}
+            </Alert>
+          )}
+
+          {suggestionsClientNom.length > 0 && (
+            <Alert
+              severity="info"
+              sx={{ mt: 1.25 }}
+              action={
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => {
+                    setClientId(suggestionsClientNom[0].id);
+                    setAfficherNouveauClient(false);
+                    setSuggestionsClientNom([]);
+                  }}
+                >
+                  {t("organismes.selectionnerClient")}
+                </Button>
+              }
+            >
+              {t("commandes.form.clientNomProche", {
+                noms: suggestionsClientNom.map((c) => `« ${c.nom} »`).join(", "),
+              })}
+            </Alert>
+          )}
+
+          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
+            <Button
+              variant="contained"
+              size="small"
+              onClick={gererCreationClient}
+              disabled={enCoursClient}
+            >
+              {enCoursClient ? t("commun.enregistrement") : t("commandes.form.ajouter")}
+            </Button>
+          </Stack>
+        </Box>
+      )}
+      </Paper>
+
+      {/* ═══ Niveau 3 : details de la commande ═══ */}
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+        <SectionTitre numero={3} titre={t("commandes.form.detailsCommande")} />
 
       <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
         <TextField
@@ -245,9 +854,9 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
           value={typeDocument}
           onChange={(e) => setTypeDocument(e.target.value)}
         >
-          {TYPES_DOCUMENT.map((t) => (
-            <MenuItem key={t.value} value={t.value}>
-              {t.label}
+          {TYPES_DOCUMENT.map((option) => (
+            <MenuItem key={option.value} value={option.value}>
+              {option.label}
             </MenuItem>
           ))}
         </TextField>
@@ -301,6 +910,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         slotProps={{ inputLabel: { shrink: true } }}
         helperText={t("commandes.form.helperLivraison")}
       />
+      </Paper>
 
       <Stack direction="row" spacing={1.5} justifyContent="flex-end" sx={{ mt: 3 }}>
         <Button onClick={onCancel} disabled={enCours} color="inherit">

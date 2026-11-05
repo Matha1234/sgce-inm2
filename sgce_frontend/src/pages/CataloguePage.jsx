@@ -2,26 +2,29 @@ import { useEffect, useState } from "react";
 import {
   Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog,
   DialogActions, DialogContent, DialogTitle, FormControlLabel, Grid, IconButton,
-  MenuItem, Paper, Stack, TextField, Typography,
+  MenuItem, Paper, Stack, TextField, Tooltip, Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import CloseIcon from "@mui/icons-material/Close";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlined";
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import CategoryIcon from "@mui/icons-material/Category";
+import HistoryIcon from "@mui/icons-material/History";
 import PrecisionManufacturingIcon from "@mui/icons-material/PrecisionManufacturing";
 import { alpha } from "@mui/material/styles";
+import { useSelector } from "react-redux";
 
 import {
   creerComposant, creerFamille, creerLigneMatiere, creerLigneOperation,
   creerPosteDeCharge, creerProduit, listerFamilles, listerPostesDeCharge,
-  listerProduits, modifierProduit, recupererProduit, supprimerComposant,
-  supprimerFamille, supprimerLigneMatiere, supprimerLigneOperation,
-  supprimerProduit,
+  listerProduits, modifierPosteDeCharge, modifierProduit, recupererProduit,
+  supprimerComposant, supprimerFamille, supprimerLigneMatiere,
+  supprimerLigneOperation, supprimerProduit,
 } from "../api/catalogueApi";
 import { listerArticles } from "../api/commandesApi";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import HistoriqueValeursDialog from "../components/common/HistoriqueValeursDialog";
 import { useNotifier } from "../components/common/Notifier";
 import BoutonExport from "../components/common/BoutonExport";
 import { useLangue } from "../i18n/LangueProvider";
@@ -54,6 +57,11 @@ function normaliser(d) {
 export default function CataloguePage() {
   const { afficherSucces } = useNotifier();
   const { t, tRef, locale } = useLangue();
+  const { utilisateur } = useSelector((state) => state.auth);
+  // Les écritures du catalogue sont réservées à l'Administrateur (vue
+  // LectureOuAdminMixin). L'historique, lui, se consulte quel que soit le
+  // rôle authentifié : la consultation n'est jamais masquée.
+  const estAdmin = utilisateur?.role === "ADMIN";
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
   const [familles, setFamilles] = useState([]);
@@ -84,6 +92,13 @@ export default function CataloguePage() {
   const [nouveauPoste, setNouveauPoste] = useState({
     nom: "", type_poste: "MACHINE", cout_horaire: "",
   });
+  // Module 3 : le coût horaire d'un poste n'avait aucune interface de
+  // correction (seule la création existait) alors qu'il entre dans le calcul
+  // du prix de revient (RG27). L'édition est ici, la consultation de
+  // l'historique reste ouverte à tous.
+  const [posteEnEdition, setPosteEnEdition] = useState(null);
+  const [enCoursPoste, setEnCoursPoste] = useState(false);
+  const [historique, setHistorique] = useState(null);
 
   const [nouveauComposant, setNouveauComposant] = useState({ ordre: "", designation: "" });
   const [nouvelleLigneMatiere, setNouvelleLigneMatiere] = useState({});
@@ -212,6 +227,38 @@ export default function CataloguePage() {
       setErreur(t("catalogue.erreurPosteCree"));
     }
   };
+
+  const ouvrirEditionPoste = (poste) => setPosteEnEdition({
+    id: poste.id,
+    nom: poste.nom || "",
+    type_poste: poste.type_poste || "MACHINE",
+    cout_horaire: poste.cout_horaire == null ? "" : String(poste.cout_horaire),
+    justification: "",
+  });
+
+  const gererModificationPoste = async () => {
+    setEnCoursPoste(true);
+    try {
+      // Seul le coût horaire est envoyé : le nom et le type du poste
+      // n'entrent pas dans l'historique des coûts, et une coquille se
+      // corrige sans risque sur les nomenclatures déjà utilisées.
+      await modifierPosteDeCharge(posteEnEdition.id, {
+        cout_horaire: posteEnEdition.cout_horaire,
+        justification: posteEnEdition.justification.trim(),
+      });
+      afficherSucces(t("catalogue.posteModifie", { nom: posteEnEdition.nom }));
+      setPosteEnEdition(null);
+      await charger();
+    } catch {
+      setErreur(t("catalogue.erreurPosteModifie"));
+    } finally {
+      setEnCoursPoste(false);
+    }
+  };
+
+  // Ouverture de l'historique : le dialogue recharge lui-même les entrées.
+  const voirHistorique = (cibles, cibleId, objetNom, valeursCourantes) =>
+    setHistorique({ cibles, cibleId, objetNom, valeursCourantes });
 
   const gererAjoutComposant = async () => {
     try {
@@ -490,6 +537,95 @@ export default function CataloguePage() {
                   )}
                 </Box>
               </Paper>
+
+              {/* Postes de charge : coût horaire suivable (module 3, RG31) */}
+              <Paper
+                variant="outlined"
+                sx={{
+                  borderRadius: 2,
+                  p: 2,
+                  overflow: "hidden",
+                  width: "100%",
+                  boxSizing: "border-box",
+                }}
+              >
+                <Stack
+                  direction="row"
+                  justifyContent="space-between"
+                  alignItems="center"
+                  sx={{ mb: 1.25, width: "100%" }}
+                >
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    {t("catalogue.postesCharge", { n: formaterNombre(postesDeCharge.length, locale) })}
+                  </Typography>
+                  {estAdmin && (
+                    <Button
+                      size="small"
+                      startIcon={<AddIcon fontSize="small" />}
+                      onClick={() => setDialoguePoste(true)}
+                      sx={{ flexShrink: 0, ml: "auto" }}
+                    >
+                      {t("catalogue.ajouter")}
+                    </Button>
+                  )}
+                </Stack>
+
+                {postesDeCharge.length === 0 ? (
+                  <Typography variant="caption" color="text.disabled">
+                    {t("catalogue.aucunPoste")}
+                  </Typography>
+                ) : (
+                  <Box sx={{ maxHeight: 260, overflow: "auto" }}>
+                    {postesDeCharge.map((poste) => (
+                      <Stack
+                        key={poste.id}
+                        direction="row"
+                        alignItems="center"
+                        spacing={1}
+                        sx={{
+                          py: 0.9, borderBottom: "1px solid", borderColor: "divider",
+                          width: "100%", boxSizing: "border-box",
+                        }}
+                      >
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{poste.nom}</Typography>
+                          <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                            {tRef("typesPoste", poste.type_poste, LIBELLES_TYPE_POSTE)}
+                          </Typography>
+                        </Box>
+                        <Typography variant="caption" sx={{ fontWeight: 700, flexShrink: 0 }}>
+                          {formaterNombre(poste.cout_horaire, locale)} Ar
+                        </Typography>
+                        <Tooltip title={t("catalogue.historiquePoste")}>
+                          <IconButton
+                            size="small"
+                            aria-label={t("catalogue.historiquePoste")}
+                            onClick={() => voirHistorique(
+                              ["POSTE_COUT_HORAIRE"],
+                              poste.id,
+                              poste.nom,
+                              [{ libelle: t("catalogue.labelCoutHoraire"), valeur: `${formaterNombre(poste.cout_horaire, locale)} Ar` }],
+                            )}
+                          >
+                            <HistoryIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                        {estAdmin && (
+                          <Tooltip title={t("catalogue.modifierPoste")}>
+                            <IconButton
+                              size="small"
+                              aria-label={t("catalogue.modifierPoste")}
+                              onClick={() => ouvrirEditionPoste(poste)}
+                            >
+                              <EditOutlinedIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                      </Stack>
+                    ))}
+                  </Box>
+                )}
+              </Paper>
             </Stack>
           </Grid>
 
@@ -539,7 +675,7 @@ export default function CataloguePage() {
                         {(produitSelectionne.marge_min != null || produitSelectionne.marge_max != null) && (
                           <Chip
                             size="small" variant="outlined"
-                            label={t("catalogue.margeCible", { min: produitSelectionne.marge_min ?? "—", max: produitSelectionne.marge_max ?? "—" })}
+                            label={t("catalogue.fourchetteMarge", { min: produitSelectionne.marge_min ?? "—", max: produitSelectionne.marge_max ?? "—" })}
                           />
                         )}
                         {produitSelectionne.date_maj && (
@@ -551,6 +687,22 @@ export default function CataloguePage() {
                       </Stack>
                     </Box>
                     <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0, ml: "auto" }}>
+                      <IconButton
+                        size="small"
+                        aria-label={t("catalogue.historiqueProduit")}
+                        title={t("catalogue.historiqueProduit")}
+                        onClick={() => voirHistorique(
+                          ["PRODUIT_MARGE_MIN", "PRODUIT_MARGE_MAX"],
+                          produitSelectionne.id,
+                          produitSelectionne.nom,
+                          [
+                            { libelle: t("catalogue.labelMargeMin"), valeur: `${produitSelectionne.marge_min ?? "—"} %` },
+                            { libelle: t("catalogue.labelMargeMax"), valeur: `${produitSelectionne.marge_max ?? "—"} %` },
+                          ],
+                        )}
+                      >
+                        <HistoryIcon fontSize="small" />
+                      </IconButton>
                       <IconButton
                         size="small"
                         aria-label={t("catalogue.modifierProduit")}
@@ -976,6 +1128,65 @@ export default function CataloguePage() {
           <Button variant="contained" onClick={gererCreationPoste}>{t("catalogue.creer")}</Button>
         </DialogActions>
       </Dialog>
+
+      <Dialog
+        open={Boolean(posteEnEdition)}
+        onClose={enCoursPoste ? undefined : () => setPosteEnEdition(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
+          <Stack direction="row" alignItems="center" spacing={1.5}>
+            <PastilleIcone icone={<PrecisionManufacturingIcon sx={{ fontSize: 18 }} />} taille={32} />
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              {t("catalogue.dialogPosteModifierTitre", { nom: posteEnEdition?.nom || "" })}
+            </Typography>
+          </Stack>
+          <IconButton onClick={() => setPosteEnEdition(null)} size="small" disabled={enCoursPoste}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField
+              fullWidth label={t("catalogue.labelCoutHoraire")} type="number"
+              value={posteEnEdition?.cout_horaire ?? ""}
+              onChange={(e) => setPosteEnEdition((s) => ({ ...s, cout_horaire: e.target.value }))}
+            />
+            <TextField
+              fullWidth multiline minRows={2} label={t("historique.justificationLabel")}
+              helperText={t("historique.justificationAide")}
+              value={posteEnEdition?.justification ?? ""}
+              onChange={(e) => setPosteEnEdition((s) => ({ ...s, justification: e.target.value }))}
+            />
+            <Typography variant="caption" color="text.secondary">
+              {t("historique.noteLectureSeule")}
+            </Typography>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
+          <Button variant="outlined" onClick={() => setPosteEnEdition(null)} disabled={enCoursPoste}>
+            {t("commun.annuler")}
+          </Button>
+          <Button
+            variant="contained"
+            onClick={gererModificationPoste}
+            disabled={enCoursPoste || posteEnEdition?.cout_horaire === ""}
+            startIcon={enCoursPoste ? <CircularProgress size={16} color="inherit" /> : undefined}
+          >
+            {enCoursPoste ? t("commun.enregistrement") : t("commun.enregistrer")}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <HistoriqueValeursDialog
+        ouvert={Boolean(historique)}
+        onClose={() => setHistorique(null)}
+        cibles={historique?.cibles || []}
+        cibleId={historique?.cibleId}
+        objetNom={historique?.objetNom}
+        valeursCourantes={historique?.valeursCourantes || []}
+      />
 
       <ConfirmDialog
         ouvert={Boolean(confirmationSuppression)}

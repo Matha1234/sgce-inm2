@@ -1,12 +1,35 @@
 import axiosClient from "./axiosClient";
 
 // --- Organismes clients ---
-export const listerOrganismes = () => axiosClient.get("/organismes/").then((r) => r.data);
+// params optionnels (Module 10) : { nif_stat } recherche normalisée,
+// { recherche } sous-chaine sur nom/NIF/telephone/email/contact.
+export const listerOrganismes = (params) =>
+  axiosClient.get("/organismes/", { params }).then((r) => r.data);
 export const recupererOrganisme = (id) => axiosClient.get(`/organismes/${id}/`).then((r) => r.data);
 export const creerOrganisme = (donnees) => axiosClient.post("/organismes/", donnees).then((r) => r.data);
 export const modifierOrganisme = (id, donnees) =>
   axiosClient.patch(`/organismes/${id}/`, donnees).then((r) => r.data);
 export const supprimerOrganisme = (id) => axiosClient.delete(`/organismes/${id}/`).then((r) => r.data);
+// Module 11 (§7) : clients existants au nom semblable. Propositions uniquement —
+// la ressemblance de nom ne bloque jamais la creation, la verification reelle
+// reste le NIF/STAT cote serveur.
+export const suggererOrganismesParNom = (nom) =>
+  axiosClient.get("/organismes/similaires/", { params: { nom } }).then((r) => r.data);
+
+// --- Clients rattaches a un organisme (Module 12) ---
+// Deuxieme niveau du referentiel. params optionnels : { organisme } (requis pour
+// ne charger que les clients d'un organisme), { recherche }, { nif_stat }.
+export const listerClients = (params) =>
+  axiosClient.get("/clients/", { params }).then((r) => r.data);
+export const recupererClient = (id) => axiosClient.get(`/clients/${id}/`).then((r) => r.data);
+export const creerClient = (donnees) => axiosClient.post("/clients/", donnees).then((r) => r.data);
+export const modifierClient = (id, donnees) =>
+  axiosClient.patch(`/clients/${id}/`, donnees).then((r) => r.data);
+export const supprimerClient = (id) => axiosClient.delete(`/clients/${id}/`).then((r) => r.data);
+// Suggestions de clients existants *dans un organisme* au nom semblable (§6) :
+// indicatif uniquement, la verification reelle reste le NIF/STAT cote serveur.
+export const suggererClientsParNom = (nom, organisme) =>
+  axiosClient.get("/clients/similaires/", { params: { nom, organisme } }).then((r) => r.data);
 
 // --- Commandes ---
 // UC-14 : ?organisme=<id> pour l'historique des commandes/devis d'un client.
@@ -58,8 +81,21 @@ export const creerMouvement = (donnees) => axiosClient.post("/mouvements/", donn
 export const listerFactures = () => axiosClient.get("/factures/").then((r) => r.data);
 export const creerFacture = (donnees) => axiosClient.post("/factures/", donnees).then((r) => r.data);
 // P2 : une facture émise reste immuable, seul son statut de paiement évolue.
-export const modifierStatutPaiement = (id, statutPaiement) =>
-  axiosClient.patch(`/factures/${id}/`, { statut_paiement: statutPaiement }).then((r) => r.data);
+// Module 9 : `donnees` peut être un objet JSON {statut_paiement} ou un
+// FormData enrichi (date, référence, mode, motif, justificatif) — le backend
+// journalise chaque constatation dans l'historique des encaissements.
+export const modifierStatutPaiement = (id, donnees) =>
+  axiosClient.patch(`/factures/${id}/`, donnees).then((r) => r.data);
+// Module 9 : historique des constatations d'une facture (lecture seule).
+export const listerEncaissements = (factureId) =>
+  axiosClient.get(`/factures/${factureId}/encaissements/`).then((r) => r.data);
+// Module 9 (§7) : le justificatif n'est jamais public — téléchargement
+// authentifié uniquement (rôle facturation côté backend). Renvoie la réponse
+// complète : l'en-tête Content-Disposition porte le nom réel du fichier.
+export const telechargerJustificatifEncaissement = (factureId, encaissementId) =>
+  axiosClient.get(`/factures/${factureId}/encaissements/${encaissementId}/justificatif/`, {
+    responseType: "blob",
+  });
 
 // --- Options de devis (RG33) — personnalisation sur-mesure ---
 export const listerOptionsDevis = (devisId) =>
@@ -97,3 +133,12 @@ export const creerExecutionOperation = (donnees) =>
   axiosClient.post("/executions-operation/", donnees).then((r) => r.data);
 export const modifierExecutionOperation = (id, donnees) =>
   axiosClient.patch(`/executions-operation/${id}/`, donnees).then((r) => r.data);
+// Module 7 : actions reelles d'execution. Le backend garde les transitions
+// (demarrer/terminer) et la validation du Chef d'atelier — l'interface ne fait
+// que declencher l'action ; les horodatages viennent du serveur.
+export const demarrerExecutionOperation = (id) =>
+  axiosClient.post(`/executions-operation/${id}/demarrer/`).then((r) => r.data);
+export const terminerExecutionOperation = (id) =>
+  axiosClient.post(`/executions-operation/${id}/terminer/`).then((r) => r.data);
+export const validerExecutionOperation = (id) =>
+  axiosClient.post(`/executions-operation/${id}/valider/`).then((r) => r.data);

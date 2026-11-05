@@ -13,9 +13,12 @@ Bounded context : Referentiel & Catalogue (BC1, memoire section 5.8.1).
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+
+from . import calculs
 
 
 class FamilleProduit(models.Model):
@@ -53,10 +56,14 @@ class Produit(models.Model):
     instancie par un Devis pour une quantite donnee (RG27).
 
     RG36 (mise a jour STI) : le produit porte une fourchette de marge
-    acceptable (marge_min / marge_max), utilisee par le controle du prix
-    de revient pour qualifier le resultat en SOUS_MARGE, DANS_LA_NORME
-    ou SUR_MARGE.
+    acceptable (marge_min / marge_max), qui borne le PRIX DE VENTE du devis
+    (module 4, decision Q9). La qualification de rentabilite a la cloture,
+    elle, repose sur la marge cible du controle (RG24) : les deux notions
+    restent distinctes.
     """
+
+    # Marge a 100 % ou plus annule le denominateur de PV = PR / (1 - marge/100).
+    MARGE_FORMULE_MAX = Decimal("100")
 
     famille = models.ForeignKey(
         FamilleProduit, on_delete=models.PROTECT, related_name="produits"
@@ -98,17 +105,50 @@ class Produit(models.Model):
         return f"{self.nom} ({self.famille.get_nom_display()})"
 
     def clean(self):
-        if self.marge_min is not None and self.marge_min < 0:
-            raise ValidationError({"marge_min": "La marge minimale ne peut pas être négative."})
-        if self.marge_max is not None and self.marge_max < 0:
-            raise ValidationError({"marge_max": "La marge maximale ne peut pas être négative."})
-        if self.marge_min is not None and self.marge_max is not None and self.marge_min > self.marge_max:
+        self._valider_fourchette_marge()
+
+    def _valider_fourchette_marge(self):
+        """
+        Garde-fous de la fourchette de marge (RG36, module 4 Q6).
+
+        Seulement deux regles, toutes deux techniquement necessaires :
+        - une marge ne peut etre negative (un prix de vente inferieur au prix
+          de revient n'est pas une borne « minimale ») ;
+        - une marge doit etre strictement inferieure a 100 %. La marge etant
+          definie sur le prix de vente (PV = PR / (1 - marge/100)), une marge
+          de 100 % ou plus annule le denominateur : les bornes cessent
+          d'exister et le controle RG36 disparait silencieusement (C5).
+
+        Toute autre contrainte (plafond métier de la marge minimale, ecart
+        minimum entre min et max) reste a confirmer par le PO : elle n'est pas
+        imposee ici.
+        """
+        for champ, valeur in (("marge_min", self.marge_min), ("marge_max", self.marge_max)):
+            if valeur is not None and valeur < 0:
+                raise ValidationError({champ: "La marge ne peut pas être négative."})
+            if valeur is not None and valeur >= self.MARGE_FORMULE_MAX:
+                raise ValidationError({
+                    champ: (
+                        f"La marge doit rester strictement inferieure a 100 % : au-dela, le prix de "
+                        "vente minimal calculé sur le prix de revient n'existe plus et le controle "
+                        "RG36 serait inoperant (module 4)."
+                    )
+                })
+        if (
+            self.marge_min is not None and self.marge_max is not None
+            and self.marge_min > self.marge_max
+        ):
             raise ValidationError({"marge_max": "La marge maximale doit être supérieure ou égale à la marge minimale (RG36)."})
 
     def calculer_prix_revient(self, quantite):
         """
         RG27 + RG29 (mise à jour STI) : calcule le prix de revient d'un
         devis instanciant ce produit pour `quantite` exemplaires.
+
+        L'arithmetique et la politique d'arrondi vivent dans un seul module,
+        apps.catalogue.calculs (module 4, C4) : le catalogue et le devis
+        (generer_lignes_devis, tetes de ligne) appliquent des lors exactement
+        les memes formules, et le montant annonce est le montant stocke.
 
         Une ligne (matière première ou opération) est qualifiée de charge
         fixe (indépendante du volume, ex. calage machine, création de
@@ -123,6 +163,12 @@ class Produit(models.Model):
         variable), qui sert de support prévisionnel à la génération des
         LigneDevis (RG27) puis à la comparaison du contrôle du prix de
         revient à la clôture (RG28).
+
+        Le champ `formule_calcul` des lignes de nomenclature et de gamme est
+        saissable mais VOLONTAIREMENT NON applique ici (module 4, decision Q8) :
+        les cas de calcul non lineaires (ex. variation saisonniere du papier)
+        ne sont pas encore identifies par le metier. Il n'est donc pas supprime
+        et ne doit pas etre interprete comme une regle en vigueur.
         """
         if quantite is None or quantite <= 0:
             raise ValidationError("La quantité commandée doit être strictement positive (RG27).")
@@ -141,53 +187,88 @@ class Produit(models.Model):
             )
 
         for composant in composants:
+            lignes_matiere = list(composant.lignes_matiere_premiere.all())
+            lignes_operation = list(composant.lignes_operation.all())
+
+            # Garde-fou (module 4, decision Q7) : un composant qui ne porte ni
+            # nomenclature ni gamme ne peut pas etre fabrique ; le chiffrer a
+            # zero reviendrait a inventer un cout. Seuls les chiffrages NEUFS
+            # sont concernes : les devis deja tablis ne sont jamais recalcules.
+            if not lignes_matiere and not lignes_operation:
+                raise ValidationError(
+                    f"Le composant {composant.ordre} « {composant.designation} » du produit "
+                    f"« {self.nom} » ne porte aucune nomenclature et aucune gamme : le prix de "
+                    "revient ne peut pas être établi (RG26, RG27)."
+                )
+
             cout_matiere = Decimal("0")
             cout_operation = Decimal("0")
             part_fixe = Decimal("0")
             part_variable = Decimal("0")
 
-            for ligne in composant.lignes_matiere_premiere.all():
-                prix_article = ligne.article.cout_unitaire or Decimal("0")
-                cout_ligne = ligne.quantite_unitaire * prix_article
-                if ligne.type_charge == LigneMatierePremiere.TypeCharge.FIXE:
-                    # Charge fixe : coût du lot entier (ex. plaques, calage),
-                    # inclus en totalité dans le prix de revient et amorti
-                    # par exemplaire (charge fixe / quantité).
+            for ligne in lignes_matiere:
+                fixe = ligne.type_charge == LigneMatierePremiere.TypeCharge.FIXE
+                # Arithmetique unique (apps.catalogue.calculs) : la quantite de
+                # ligne est ramenee a la precision du champ qui la stockera, le
+                # cout de la ligne est arrondi UNE seule fois au centime, et la
+                # charge fixe n'est pas proportionalisee (RG29).
+                quantite_de_ligne = calculs.quantite_matiere_de_ligne(
+                    ligne.quantite_unitaire, quantite, fixe
+                )
+                cout_ligne = calculs.cout_matiere_de_ligne(
+                    quantite_de_ligne, ligne.article.cout_unitaire
+                )
+                cout_matiere += cout_ligne
+                if fixe:
                     part_fixe += cout_ligne
-                    cout_matiere += cout_ligne
                 else:
-                    # Charge variable : coût unitaire × quantité (RG29).
-                    part_variable += cout_ligne * quantite
-                    cout_matiere += cout_ligne * quantite
+                    part_variable += cout_ligne
 
-            for ligne in composant.lignes_operation.all():
-                cout_horaire = ligne.poste.cout_horaire or Decimal("0")
-                # temps_unitaire est exprime en minutes (memoire, dictionnaire des donnees)
-                cout_ligne = (ligne.temps_unitaire / Decimal("60")) * cout_horaire
-                if ligne.type_charge == LigneOperation.TypeCharge.FIXE:
-                    # Charge fixe (ex. calage machine) : coût du lot entier.
+            for ligne in lignes_operation:
+                fixe = ligne.type_charge == LigneOperation.TypeCharge.FIXE
+                # temps_unitaire est exprime en minutes (memoire, dictionnaire des donnees).
+                temps_de_ligne = calculs.temps_operation_de_ligne(
+                    ligne.temps_unitaire, quantite, fixe
+                )
+                cout_ligne = calculs.cout_operation_de_ligne(
+                    temps_de_ligne, ligne.poste.cout_horaire
+                )
+                cout_operation += cout_ligne
+                if fixe:
                     part_fixe += cout_ligne
-                    cout_operation += cout_ligne
                 else:
-                    part_variable += cout_ligne * quantite
-                    cout_operation += cout_ligne * quantite
+                    part_variable += cout_ligne
 
-            cout_composant = cout_matiere + cout_operation
-            total += cout_composant
+            # Les addendes sont deja des centimes : la somme ne requiert pas de
+            # second arrondi (regle 3 de apps.catalogue.calculs). C'est ce qui
+            # garantit les invariants tete de ligne = somme de son detail RG39
+            # et prix de revient du devis = somme des tetes de ligne.
+            total += cout_matiere + cout_operation
             detail_composants.append(
                 {
                     "composant_id": composant.id,
                     "ordre": composant.ordre,
                     "designation": composant.designation,
-                    "cout_matiere_estime": cout_matiere.quantize(Decimal("0.01")),
-                    "cout_operation_estime": cout_operation.quantize(Decimal("0.01")),
-                    "part_fixe_amortie": part_fixe.quantize(Decimal("0.01")),
-                    "part_variable": part_variable.quantize(Decimal("0.01")),
+                    "cout_matiere_estime": cout_matiere,
+                    "cout_operation_estime": cout_operation,
+                    "part_fixe_amortie": part_fixe,
+                    "part_variable": part_variable,
                 }
             )
 
+        # Garde-fou (module 4, decision Q7) : un prix de revient a zero n'est
+        # pas un resultat mais une donnee maitre manquante (articles non prices,
+        # postes sans cout horaire). Un chiffrage a zero supprimerait de surcroit
+        # toute borne de marge et ferait afficher une marge de 100 % (C6).
+        if total <= 0:
+            raise ValidationError(
+                f"Le produit « {self.nom} » ne porte aucun coût exploitable : les prix des "
+                "articles de sa nomenclature et les coûts horaires de ses postes doivent être "
+                "renseignés avant de chiffrer un devis (RG27, RG31)."
+            )
+
         return {
-            "prix_revient": total.quantize(Decimal("0.01")),
+            "prix_revient": total,
             "detail_composants": detail_composants,
         }
 
@@ -329,3 +410,106 @@ class LigneOperation(models.Model):
 
     def __str__(self):
         return f"{self.composant} — {self.libelle} ({self.temps_unitaire} min)"
+
+
+class ModificationValeurCatalogue(models.Model):
+    """
+    Journal append-only des prix et des couts du catalogue (module 3).
+
+    Probleme corrige : le catalogue ne stockait que la valeur courante de
+    chaque cout. Une revision des standards (RG37) ecrasait l'ancienne valeur
+    sans laisser le moyen de retrouver ce qui avait servi a chiffrer un devis,
+    ni qui avait change quoi, ni quand. Cette table journalise chaque
+    changement reel de valeur :
+
+    - valeur avant / valeur apres, unite et devise ;
+    - auteur et date d'application, toujours pris cote backend ;
+    - justification facultative saisie par le role autorise a modifier.
+
+    Regles métier confirmees (Phase B, module 3) :
+    - sont suivis : Article.cout_unitaire, PosteDeCharge.cout_horaire,
+      Produit.marge_min et Produit.marge_max. Aucun prix de vente standard
+      n'est cree au catalogue : le prix de vente de reference d'un produit
+      reste celui de son dernier devis valide (structure existante Devis) ;
+    - la premiere valeur est elle-meme journalisee (valeur avant vide) ;
+    - le journal est en lecture seule : ni modification ni suppression,
+      meme pour l'Administrateur (meme garde que MouvementStock) ;
+    - aucune entree n'est ecrite quand la valeur ne change pas reellement.
+
+    Le lien vers l'objet historise est volontairement une reference logique
+    (cible + cible_id) et non une cle etrangere : la trace doit survivre a la
+    suppression ou a la désactivation de l'article, du poste ou du produit.
+    """
+
+    class Cible(models.TextChoices):
+        ARTICLE_COUT_UNITAIRE = "ARTICLE_COUT_UNITAIRE", "Coût unitaire de l'article"
+        POSTE_COUT_HORAIRE = "POSTE_COUT_HORAIRE", "Coût horaire du poste de charge"
+        PRODUIT_MARGE_MIN = "PRODUIT_MARGE_MIN", "Marge minimale du produit (RG36)"
+        PRODUIT_MARGE_MAX = "PRODUIT_MARGE_MAX", "Marge maximale du produit (RG36)"
+
+    cible = models.CharField(
+        max_length=30, choices=Cible.choices,
+        help_text="Nature de la valeur suivie (couple objet / champ).",
+    )
+    cible_id = models.PositiveIntegerField(
+        help_text="Identifiant de l'objet historise (article, poste ou produit).",
+    )
+    cible_nom = models.CharField(
+        max_length=120,
+        help_text="Libellé de l'objet au moment de la modification (figé, comme une facture).",
+    )
+    valeur_avant = models.CharField(
+        max_length=30, blank=True,
+        help_text="Valeur précédente ; vide pour une création.",
+    )
+    valeur_apres = models.CharField(max_length=30)
+    unite = models.CharField(
+        max_length=20, blank=True,
+        help_text="Unité de la valeur au moment de la modification (ex. « kg », « heure », « % »).",
+    )
+    devise = models.CharField(
+        max_length=5, blank=True,
+        help_text="Devise du montant (« Ar » pour l'ariary) ; vide pour un pourcentage.",
+    )
+    modifie_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="modifications_valeurs_catalogue",
+        help_text="Utilisateur ayant réellement effectué la modification (journalisé côté serveur).",
+    )
+    date_modification = models.DateTimeField(auto_now_add=True)
+    justification = models.CharField(
+        max_length=255, blank=True,
+        help_text="Motif facultatif saisi par l'auteur (jamais inventé par le serveur).",
+    )
+
+    class Meta:
+        db_table = "historique_valeurs_catalogue"
+        verbose_name = "Modification de valeur du catalogue"
+        verbose_name_plural = "Historique des prix et coûts du catalogue"
+        ordering = ["-date_modification"]
+        indexes = [
+            models.Index(fields=["cible", "cible_id"]),
+            models.Index(fields=["date_modification"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.get_cible_display()} — {self.cible_nom} : "
+            f"{self.valeur_avant or '—'} → {self.valeur_apres}"
+        )
+
+    def save(self, *args, **kwargs):
+        # Journal en lecture seule : une fois écrite, une entrée ne peut plus
+        # être corrigée. La seule écriture autorisée est l'insertion faite par
+        # apps.catalogue.services lorsqu'une valeur courante change réellement.
+        if self.pk is not None:
+            raise ValidationError(
+                "Un enregistrement d'historique est en lecture seule : "
+                "il ne peut pas être modifié."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Un enregistrement d'historique ne peut pas être supprimé."
+        )

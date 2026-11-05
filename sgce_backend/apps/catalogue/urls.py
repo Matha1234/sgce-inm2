@@ -7,6 +7,7 @@ from .views import (
     EstimerPrixRevientCatalogueView,
     FamilleProduitDetailView,
     FamilleProduitListCreateView,
+    HistoriqueValeursCatalogueView,
     LigneMatierePremiereDetailView,
     LigneMatierePremiereListCreateView,
     LigneOperationDetailView,
@@ -37,6 +38,9 @@ urlpatterns = [
     path("catalogue/lignes-operation/<int:pk>/", LigneOperationDetailView.as_view(), name="ligne-operation-detail"),
 
     path("catalogue/estimer/", EstimerPrixRevientCatalogueView.as_view(), name="catalogue-estimer"),
+
+    # Module 3 : historique en lecture seule des prix et couts du catalogue.
+    path("catalogue/historique/", HistoriqueValeursCatalogueView.as_view(), name="catalogue-historique"),
 
     path("catalogue/composants-a-reviser/", ComposantsAReviserView.as_view(), name="catalogue-composants-a-reviser"),
 ]

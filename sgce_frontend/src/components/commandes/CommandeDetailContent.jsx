@@ -35,6 +35,25 @@ import { useLangue } from "../../i18n/LangueProvider";
 import {
   formaterDate, formaterDateHeure, formaterDateLongue, formaterNombre,
 } from "../../i18n/formatters";
+import { decrirePlagePrix } from "../../utils/prix";
+
+/**
+ * Extrait le premier message d'erreur d'une réponse DRF (400 / 403).
+ *
+ * Module 4 (décisions Q2/Q3) : la validation d'un devis peut désormais être
+ * refusée par le contrôle RG36, dont le message est rédigé par le serveur
+ * (chiffrage exact de la bande). L'affichage du JSON brut de la réponse
+ * rendait ce refus illisible : même traitement que la création du devis.
+ */
+function premierMessageErreur(err, fallback) {
+  const donnees = err?.response?.data;
+  if (!donnees) return fallback;
+  if (typeof donnees.detail === "string") return donnees.detail;
+  const premiere = Array.isArray(donnees.detail) ? donnees.detail[0] : Object.values(donnees)[0];
+  if (Array.isArray(premiere)) return premiere[0];
+  if (typeof premiere === "string") return premiere;
+  return fallback;
+}
 
 function LigneInfo({ libelle, valeur }) {
   return (
@@ -189,8 +208,10 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       afficherSucces(t("commandeDetail.devisCree"));
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurCreationDevis"));
+      // Le backend est la source de vérité (bornes de marge RG36, prix de
+      // revient RG27...) : on affiche le premier message d'erreur renvoyé,
+      // et jamais le JSON brut de la réponse.
+      setErreur(premierMessageErreur(err, t("commandeDetail.erreurCreationDevis")));
     } finally {
       setEnCours(false);
     }
@@ -209,12 +230,31 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       afficherSucces(t("commandeDetail.devisValideAuto"));
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurValidationDevis"));
+      // RG36 (décision Q2) : un devis hors bande est refusé à la validation.
+      // Le motif chiffré vient du serveur : il doit être lisible tel quel.
+      setErreur(premierMessageErreur(err, t("commandeDetail.erreurValidationDevis")));
     } finally {
       setEnCours(false);
     }
   };
+
+  const donneesEstimation = estimationCatalogue?.donnees;
+  // Module 4 (constat C13, décisions Q2/Q3) : la bande RG36 est annoncee des
+  // la creation, avant meme que le devis existe — l'Agent SDO ne decouvre plus
+  // la plage autorisee a la rejection. Les bornes proviennent de l'estimation
+  // serveur, donc du MEME calcul (apps.catalogue.calculs) que celui applique
+  // au devis : elles ne peuvent plus en diverger.
+  const plagePrixCreation = donneesEstimation
+    ? decrirePlagePrix({
+        t,
+        min: donneesEstimation.prix_vente_min,
+        max: donneesEstimation.prix_vente_max,
+        clePlage: "devisDetail.plagePrixAutorisee",
+        cleMinSeul: "devisDetail.plagePrixMinSeul",
+        cleMaxSeul: "devisDetail.plagePrixMaxSeul",
+        formater: (v) => `${formaterNombre(v, locale)} Ar`,
+      })
+    : null;
 
   const gererCreationDossier = async () => {
     setConfirmationCreationDossier(false);
@@ -572,6 +612,16 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             montant: formaterNombre(estimationCatalogue.donnees.prix_revient_catalogue, locale),
                           })}
                         </Alert>
+                        {/* Module 4 (décision Q4) : prix de revient ramené à
+                            l'exemplaire, en lecture et à titre indicatif. */}
+                        {donneesEstimation.prix_revient_par_exemplaire != null && (
+                          <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                            {`${t("devisDetail.prixRevientExemplaire")} : ${formaterNombre(
+                              donneesEstimation.prix_revient_par_exemplaire,
+                              locale
+                            )} Ar`}
+                          </Typography>
+                        )}
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
                           {t("commandeDetail.remarquesParComposant")}
                         </Typography>
@@ -619,6 +669,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     required
                     fullWidth
                     margin="dense"
+                    helperText={plagePrixCreation || undefined}
                   />
                 </Stack>
                 <TextField

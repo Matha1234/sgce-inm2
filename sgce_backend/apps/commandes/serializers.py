@@ -1,8 +1,15 @@
+from decimal import Decimal
+
+from django.db import IntegrityError, transaction
+from django.db.models import Sum
 from rest_framework import serializers
+
+from apps.catalogue import calculs
 
 from .models import (
     Article,
     Atelier,
+    Client,
     Commande,
     Devis,
     DossierFabrication,
@@ -15,6 +22,32 @@ from .models import (
     OptionDevis,
     OrganismeClient,
 )
+from .services import (
+    normaliser_nif_stat,
+    trouver_conflit_nif_stat,
+    trouver_conflit_client_nif_stat,
+)
+
+
+def atelier_accessible_pour_ecriture(request, dossier):
+    """
+    RG17 : verrou d'appartenance d'un objet de production a l'atelier du Chef
+    qui ecrit.
+
+    Retourne True pour tout role autre que Chef d'atelier (Administrateur,
+    Agent SDO, Magasinier) dont l'acces a la production n'est pas borne par
+    cette regle, et pour le flux sans requete (admin Django, commandes de
+    gestion). Pour un Chef d'atelier, retourne True uniquement si le dossier
+    considere est affecte a un atelier dont il a la charge
+    (`Atelier.chef_atelier`) : un Chef rattache a zero atelier ne peut donc
+    jamais ecrire, et n'obtient aucun acce global implicite.
+    """
+    user = getattr(request, "user", None)
+    if getattr(user, "role", None) != "CHEF_ATELIER":
+        return True
+    if dossier is None or getattr(dossier, "atelier_id", None) is None:
+        return False
+    return user.ateliers_diriges.filter(pk=dossier.atelier_id).exists()
 
 
 def _objets_prefetches(obj, relation, sous_relation):
@@ -40,15 +73,32 @@ def _objets_prefetches(obj, relation, sous_relation):
 class OrganismeClientSerializer(serializers.ModelSerializer):
     type_display = serializers.CharField(source="get_type_display", read_only=True)
     nombre_commandes = serializers.SerializerMethodField()
+    # Module 12 (§7.1) : nombre de clients rattaches, calculable et annotation
+    # par la vue. Additif et en lecture seule : le contrat existant est preserve.
+    nombre_clients = serializers.SerializerMethodField()
+    # Champ déclare explicitement : la verification d'unicite est portee par
+    # validate() (comparaison normalisee + proposition du client existant),
+    # pas par le UniqueValidator auto-gene dont le message serait anglais et
+    # dont la comparaison ignorerait les valeurs legacy non normalisees.
+    nif_stat = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=30,
+    )
 
     class Meta:
         model = OrganismeClient
         fields = [
             "id", "nom", "type", "type_display", "adresse", "nif_stat",
             "telephone", "email", "contact_principal", "nombre_commandes",
-            "date_creation",
+            "nombre_clients", "date_creation",
         ]
-        read_only_fields = ["date_creation", "type_display", "nombre_commandes"]
+        read_only_fields = ["date_creation", "type_display", "nombre_commandes", "nombre_clients"]
+
+    def get_nombre_clients(self, obj):
+        """Compteur annote par la vue (evite une requete par organisme)."""
+        valeur = getattr(obj, "nombre_clients", None)
+        if valeur is None:
+            return obj.clients.count()
+        return valeur
 
     def get_nombre_commandes(self, obj):
         """Compteur annoté par la vue (évite une requête par organisme)."""
@@ -56,6 +106,167 @@ class OrganismeClientSerializer(serializers.ModelSerializer):
         if valeur is None:
             return obj.commandes.count()
         return valeur
+
+    def validate_nif_stat(self, valeur):
+        """Normalisation centralisee (services.normaliser_nif_stat) appliquee
+        avant toute comparaison et tout enregistrement, donc identique pour
+        les creations, les modifications et les recherches."""
+        return normaliser_nif_stat(valeur)
+
+    def validate(self, attrs):
+        """Dédoublonnage : une meme valeur normalisee de NIF/STAT ne peut pas
+        exister sur deux organismes differents. Les valeurs vides ne sont pas
+        controlees (plusieurs organismes sans NIF restent autorises).
+
+        La comparaison inclut les valeurs legacy stockees avant la
+        normalisation, et le message propose le client existant (id + nom)
+        pour permettre de le selectionner au lieu de creer un doublon."""
+        nif_stat = attrs.get("nif_stat") or ""
+        if nif_stat:
+            conflit = trouver_conflit_nif_stat(
+                nif_stat,
+                exclure_pk=self.instance.pk if self.instance is not None else None,
+            )
+            if conflit is not None:
+                raise serializers.ValidationError({
+                    "nif_stat": (
+                        "Un organisme client porte déjà ce NIF/STAT "
+                        f"(normalisé : « {nif_stat} ») : « {conflit['nom']} » "
+                        f"(id {conflit['id']}). Sélectionnez ce client existant "
+                        "au lieu d'en enregistrer un doublon."
+                    )
+                })
+        return attrs
+
+    def _capturer_violation_contrainte(self, action, *args, **kwargs):
+        """Filet de securite contre la course entre deux validations
+        simultanees : la contrainte unique de la base est la derniere ligne
+        de defense, et sa violation est remontee en erreur 400 lisible
+        (§3.3) au lieu d'un 500. Le bloc atomic garde la transaction
+        usable apres l'erreur."""
+        try:
+            with transaction.atomic():
+                return action(*args, **kwargs)
+        except IntegrityError:
+            raise serializers.ValidationError({
+                "nif_stat": (
+                    "Ce NIF/STAT vient d'être enregistré par un autre "
+                    "utilisateur : le client existe déjà, sélectionnez-le."
+                )
+            })
+
+    def create(self, validated_data):
+        return self._capturer_violation_contrainte(super().create, validated_data)
+
+    def update(self, instance, validated_data):
+        return self._capturer_violation_contrainte(
+            super().update, instance, validated_data
+        )
+
+
+class ClientSerializer(serializers.ModelSerializer):
+    """Client rattache a un organisme (Module 12).
+
+    L'organisme est obligatoire et doit exister : le backend ne fait jamais
+    confiance au seul frontend (spec §8). Le NIF/STAT est normalise puis
+    controle *dans l'organisme* uniquement ; un meme NIF peut exister dans
+    deux organismes differents sans que ce soit un doublon."""
+
+    organisme_nom = serializers.CharField(source="organisme.nom", read_only=True)
+    nombre_commandes = serializers.SerializerMethodField()
+    # nif_stat declare explicitement : la verification d'unicite est portee
+    # par validate() (comparaison normalisee scoped organisme + proposition
+    # du client existant), pas par le UniqueValidator auto-gere (message
+    # anglais et comparaison insensible aux valeurs legacy).
+    nif_stat = serializers.CharField(
+        required=False, allow_blank=True, allow_null=True, max_length=30,
+    )
+
+    class Meta:
+        model = Client
+        fields = [
+            "id", "organisme", "organisme_nom", "nom", "nif_stat", "adresse",
+            "telephone", "email", "contact_responsable", "nombre_commandes",
+            "date_creation",
+        ]
+        read_only_fields = ["date_creation", "organisme_nom", "nombre_commandes"]
+
+    def get_nombre_commandes(self, obj):
+        valeur = getattr(obj, "nombre_commandes", None)
+        if valeur is None:
+            return obj.commandes.count()
+        return valeur
+
+    @classmethod
+    def get_unique_together_validators(cls):
+        """Désactive le UniqueTogetherValidator auto-géré par DRF à partir de
+        la contrainte modèle (organisme, nif_stat).
+
+        Ce validator rendreait nif_stat OBLIGATOIRE (refusant les clients
+        sans NIF, contraires à la règle métier) et bloquerait globalement la
+        paire (organisme, nif_stat) derrière une non_field_errors générique,
+        alors que la règle réelle est *conditionnelle* (unicité seulement
+        quand le NIF est renseigné), *scopée* à l'organisme et passe par la
+        normalisation du Module 10. Cette unicité est donc portée par
+        validate() seul (comparaison normalisée + proposition du client
+        existant), comme pour OrganismeClientSerializer (spec §6, §8)."""
+        return []
+
+    def validate_organisme(self, valeur):
+        if valeur is None:
+            raise serializers.ValidationError("Un client doit etre rattache a un organisme existant.")
+        return valeur
+
+    def validate_nif_stat(self, valeur):
+        return normaliser_nif_stat(valeur)
+
+    def validate(self, attrs):
+        nif_stat = attrs.get("nif_stat") or ""
+        organisme = attrs.get("organisme") or getattr(self.instance, "organisme", None)
+        if nif_stat and organisme is not None:
+            conflit = trouver_conflit_client_nif_stat(
+                nif_stat,
+                organisme.pk,
+                exclure_pk=self.instance.pk if self.instance is not None else None,
+            )
+            if conflit is not None:
+                raise serializers.ValidationError({
+                    "nif_stat": (
+                        "Ce client existe déjà dans l'organisme « "
+                        f"{organisme.nom} » avec ce NIF/STAT (normalisé : « "
+                        f"{nif_stat} ») : « {conflit['nom']} » (id "
+                        f"{conflit['id']}). Sélectionnez-le au lieu d'en "
+                        "enregistrer un doublon."
+                    )
+                })
+        return attrs
+
+    def create(self, validated_data):
+        # Filet de securite contre la course concurrente : la contrainte
+        # (organisme, nif_stat) est la derniere ligne de defense, sa
+        # violation remonte en 400 lisible au lieu d'un 500.
+        try:
+            with transaction.atomic():
+                return super().create(validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError({
+                "nif_stat": (
+                    "Ce NIF/STAT vient d'être enregistré pour ce client dans "
+                    "cet organisme : sélectionnez le client existant."
+                )
+            })
+
+    def update(self, instance, validated_data):
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError({
+                "nif_stat": (
+                    "Ce NIF/STAT vient d'être enregistré pour ce client dans "
+                    "cet organisme : sélectionnez le client existant."
+                )
+            })
 
 
 class EstimationIAResumeSerializer(serializers.Serializer):
@@ -127,8 +338,14 @@ class LigneMatiereDevisSerializer(serializers.ModelSerializer):
         return attrs
 
     def _recalculer(self, instance):
+        # Module 4 (C3, decision Q5) : la tete de ligne est la SOMME des couts
+        # SNAPSHOTÉS de son detail RG39 — invariant documente sur LigneDevis —
+        # et non un recalcul depuis les couts unitaires du catalogue courant.
+        # Relire le catalogue faisait entrer une revision des prix (RG37) dans
+        # un devis deja chiffre par la simple retouche d'une autre ligne, et
+        # faisait perdre la coherence tete / detail (audit : 510.00 vs 60.00).
         ligne = instance.ligne_devis
-        total = sum((x.quantite_estimee * (x.article.cout_unitaire or 0) for x in ligne.lignes_matiere.select_related("article").all()), 0)
+        total = sum((x.cout_estime or 0 for x in ligne.lignes_matiere.all()), Decimal("0"))
         ligne.cout_matiere_estime = total
         ligne.save(update_fields=["cout_matiere_estime"])
         ligne.devis.recalculer_et_sauvegarder_prix_revient()
@@ -137,7 +354,14 @@ class LigneMatiereDevisSerializer(serializers.ModelSerializer):
         ligne = validated_data["ligne_devis"]
         article = validated_data["article"]
         quantite = validated_data["quantite_estimee"]
-        validated_data["cout_estime"] = quantite * (article.cout_unitaire or 0)
+        # Le cout d'UNE ligne nouvellement ajoutee ne peut evidemment se
+        # prendre qu'a la valeur catalogue du moment : c'est le recopiage des
+        # AUTRES lignes qui etait interdit, pas la creation de la sienne.
+        validated_data["cout_estime"] = calculs.cout_matiere_de_ligne(
+            quantite, article.cout_unitaire
+        )
+        if not validated_data.get("unite"):
+            validated_data["unite"] = article.unite or ""
         instance = super().create(validated_data)
         self._recalculer(instance)
         return instance
@@ -145,7 +369,11 @@ class LigneMatiereDevisSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         article = validated_data.get("article", instance.article)
         quantite = validated_data.get("quantite_estimee", instance.quantite_estimee)
-        validated_data["cout_estime"] = quantite * (article.cout_unitaire or 0)
+        validated_data["cout_estime"] = calculs.cout_matiere_de_ligne(
+            quantite, article.cout_unitaire
+        )
+        if not validated_data.get("unite"):
+            validated_data["unite"] = article.unite or ""
         instance = super().update(instance, validated_data)
         self._recalculer(instance)
         return instance
@@ -174,10 +402,12 @@ class LigneOperationDevisSerializer(serializers.ModelSerializer):
         return attrs
 
     def _recalculer(self, instance):
+        # Module 4 (C3, decision Q5) : meme regle que pour la matiere — la tete
+        # d'operation additionne les couts snapshotés de son detail RG39.
         ligne = instance.ligne_devis
         total = sum(
-            ((x.temps_estime / 60) * (x.poste.cout_horaire or 0) for x in ligne.lignes_operation.select_related("poste").all()),
-            0,
+            (x.cout_estime or 0 for x in ligne.lignes_operation.all()),
+            Decimal("0"),
         )
         ligne.cout_operation_estime = total
         ligne.save(update_fields=["cout_operation_estime"])
@@ -186,7 +416,9 @@ class LigneOperationDevisSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         poste = validated_data["poste"]
         temps = validated_data["temps_estime"]
-        validated_data["cout_estime"] = (temps / 60) * (poste.cout_horaire or 0)
+        validated_data["cout_estime"] = calculs.cout_operation_de_ligne(
+            temps, poste.cout_horaire
+        )
         instance = super().create(validated_data)
         self._recalculer(instance)
         return instance
@@ -194,7 +426,9 @@ class LigneOperationDevisSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         poste = validated_data.get("poste", instance.poste)
         temps = validated_data.get("temps_estime", instance.temps_estime)
-        validated_data["cout_estime"] = (temps / 60) * (poste.cout_horaire or 0)
+        validated_data["cout_estime"] = calculs.cout_operation_de_ligne(
+            temps, poste.cout_horaire
+        )
         instance = super().update(instance, validated_data)
         self._recalculer(instance)
         return instance
@@ -204,15 +438,52 @@ class ExecutionOperationSerializer(serializers.ModelSerializer):
     poste_nom = serializers.CharField(source="poste.nom", read_only=True)
     utilisateur_nom = serializers.CharField(source="utilisateur.get_full_name", read_only=True, default=None)
     dossier_numero = serializers.CharField(source="dossier.numero_dossier", read_only=True)
+    # Module 7 : enrichissement de l'execution reelle (etape, operateur/equipe,
+    # debut/fin, quantites, commentaire, incident, validation).
+    etape_libelle = serializers.CharField(source="etape.libelle", read_only=True, default=None)
+    operateur_nom = serializers.CharField(source="operateur.get_full_name", read_only=True, default=None)
+    valide_par_nom = serializers.SerializerMethodField()
+    modifie_par_nom = serializers.SerializerMethodField()
+    duree_ecoulee_minutes = serializers.SerializerMethodField()
+
+    def _nom_utilisateur(self, obj, champ):
+        utilisateur = getattr(obj, champ, None)
+        if utilisateur is None:
+            return None
+        return utilisateur.get_full_name() or utilisateur.username
+
+    def get_valide_par_nom(self, obj):
+        return self._nom_utilisateur(obj, "valide_par")
+
+    def get_modifie_par_nom(self, obj):
+        return self._nom_utilisateur(obj, "modifie_par")
+
+    def get_duree_ecoulee_minutes(self, obj):
+        # Duree ecoulee (module 7, D) : notion DISTINCTE de temps_reel (temps
+        # machine declare) — une machine arretee creuse l'ecart, les deux
+        # valeurs sont exposees separement et jamais confondues.
+        duree = obj.duree_ecoulee_minutes
+        return None if duree is None else round(duree, 2)
 
     class Meta:
         model = ExecutionOperation
         fields = [
-            "id", "dossier", "dossier_numero", "ligne_operation_devis",
-            "poste", "poste_nom", "utilisateur", "utilisateur_nom",
-            "temps_reel", "statut", "date_saisie",
+            "id", "dossier", "dossier_numero", "etape", "etape_libelle",
+            "ligne_operation_devis", "poste", "poste_nom",
+            "utilisateur", "utilisateur_nom", "operateur", "operateur_nom", "equipe",
+            "date_debut", "date_fin", "duree_ecoulee_minutes",
+            "quantite_produite", "quantite_rejetee", "commentaire", "incident",
+            "temps_reel", "statut",
+            "valide_par", "valide_par_nom", "date_validation",
+            "modifie_par", "modifie_par_nom", "date_modification", "date_saisie",
         ]
-        read_only_fields = ["date_saisie", "utilisateur"]
+        # Lecture seule : auteur de la saisie, traces d'audit et validation
+        # sont poses par le backend uniquement (perform_create, vues d'action
+        # demarrer/terminer/valider) — le client ne peut pas les imiter.
+        read_only_fields = [
+            "date_saisie", "utilisateur", "valide_par", "date_validation",
+            "modifie_par", "date_modification",
+        ]
 
     def validate(self, attrs):
         dossier = attrs.get("dossier", getattr(self.instance, "dossier", None))
@@ -225,13 +496,85 @@ class ExecutionOperationSerializer(serializers.ModelSerializer):
             for champ, valeur in (("dossier", dossier), ("ligne_operation_devis", ligne), ("poste", poste)):
                 if champ in attrs and valeur != getattr(self.instance, champ):
                     raise serializers.ValidationError({champ: "Ce champ ne peut pas être modifié sur une exécution existante."})
-        if dossier and dossier.statut_production == DossierFabrication.Statut.TERMINE and self.instance is None:
-            raise serializers.ValidationError({"dossier": "Impossible d'ajouter une exécution à un dossier clôturé."})
+        if dossier and dossier.statut_production == DossierFabrication.Statut.TERMINE:
+            # Module 7 (G) : un dossier cloture ne doit plus voir ses
+            # executions bouger, a la creation comme a la correction.
+            raise serializers.ValidationError({"dossier": "Le dossier est clôturé : ses exécutions ne peuvent plus être ajoutées ni modifiées."})
+        # RG17 : meme verrou que pour les etapes — la creation d'une execution
+        # passe par la liste, ou has_object_permission n'est pas appelee.
+        request = self.context.get("request")
+        if request is not None and not atelier_accessible_pour_ecriture(request, dossier):
+            raise serializers.ValidationError(
+                {"dossier": "Ce dossier n'appartient pas a votre atelier (RG17)."}
+            )
         if ligne:
-            if dossier and ligne.devis.commande_id != dossier.commande_id:
+            # Chaîne réelle du devis (RG39) : LigneOperationDevis -> LigneDevis
+            # -> Devis -> Commande. L'ancienne formulation lisait un attribut
+            # `ligne.devis` inexistant, ce qui partait en erreur 500 dès qu'une
+            # saisie visait une opération du devis (constat du module 7).
+            if dossier and ligne.ligne_devis.devis.commande_id != dossier.commande_id:
                 raise serializers.ValidationError({"ligne_operation_devis": "La ligne d'opération doit appartenir au devis de ce dossier."})
             if poste and ligne.poste_id != poste.id:
                 raise serializers.ValidationError({"poste": "Le poste doit correspondre à la ligne d'opération du devis."})
+
+        # ---------- Module 7 : rattachement a l'etape (B6) ----------
+        etape = attrs.get("etape", getattr(self.instance, "etape", None))
+        if etape is not None and dossier is not None and etape.dossier_id != dossier.pk:
+            raise serializers.ValidationError(
+                {"etape": "L'étape rattachée doit appartenir au même dossier de fabrication."}
+            )
+        if etape is not None and etape.poste_id and poste is not None and etape.poste_id != poste.pk:
+            raise serializers.ValidationError(
+                {"poste": "Le poste ne correspond pas au poste de l'étape rattachée."}
+            )
+
+        # ---------- Module 7 : dates — fin jamais anterieure au debut ----------
+        debut = attrs.get("date_debut", getattr(self.instance, "date_debut", None))
+        fin = attrs.get("date_fin", getattr(self.instance, "date_fin", None))
+        if debut is not None and fin is not None and fin < debut:
+            raise serializers.ValidationError(
+                {"date_fin": "La date de fin ne peut pas précéder la date de début."}
+            )
+
+        # ---------- Module 7 : controle des quantités ----------
+        quantite_produite = attrs.get(
+            "quantite_produite",
+            getattr(self.instance, "quantite_produite", None) if self.instance else None,
+        )
+        quantite_rejetee = attrs.get(
+            "quantite_rejetee",
+            getattr(self.instance, "quantite_rejetee", None) if self.instance else None,
+        )
+        for nom_champ, valeur in (("quantite_produite", quantite_produite), ("quantite_rejetee", quantite_rejetee)):
+            if valeur is not None and valeur < 0:
+                raise serializers.ValidationError({nom_champ: "La quantité ne peut pas être négative."})
+        if (
+            quantite_produite is not None
+            and quantite_rejetee is not None
+            and quantite_rejetee > quantite_produite
+        ):
+            raise serializers.ValidationError(
+                {"quantite_rejetee": "La quantité rejetée ne peut pas dépasser la quantité produite."}
+            )
+        if quantite_produite is not None and dossier is not None:
+            # Cohérence avec la quantité attendue (commande.quantite) : les
+            # productions partielles sont autorisees, le cumul produit ne
+            # doit jamais depasser la commande. Regle conservatrice
+            # documentee (pas de surproduction silencieuse comptabilisee au
+            # controle de prix de revient, RG28).
+            autre = dossier.executions_operation.exclude(
+                pk=self.instance.pk if self.instance is not None else None
+            ).aggregate(total=Sum("quantite_produite"))["total"] or 0
+            cumul = autre + quantite_produite
+            if cumul > dossier.commande.quantite:
+                raise serializers.ValidationError(
+                    {
+                        "quantite_produite": (
+                            f"Le cumul des quantités produites ({cumul}) dépasserait "
+                            f"la quantité commandée ({dossier.commande.quantite})."
+                        )
+                    }
+                )
         return attrs
 
 
@@ -278,12 +621,34 @@ class DevisSerializer(serializers.ModelSerializer):
     options = OptionDevisSerializer(many=True, read_only=True)
     lignes_matiere_detail = serializers.SerializerMethodField()
     lignes_operation_detail = serializers.SerializerMethodField()
+    # Bornes de marge exposees en lecture seule pour l'affichage : la formule
+    # vit dans Devis.bornes_prix_vente() (source unique), le frontend ne la
+    # duplique pas. None pour un devis hors catalogue / sans prix de revient.
+    prix_vente_min = serializers.SerializerMethodField()
+    prix_vente_max = serializers.SerializerMethodField()
+    # Avertissement de marge (module 4, decision Q3) : un brouillon peut rester
+    # hors bande pendant les ajustements, mais le doit SAVOIR. Lecture seule ;
+    # la validation, elle, est bloquee (RG36, decision Q2).
+    avertissement_marge = serializers.SerializerMethodField()
+    # Valeurs ramenees a l'exemplaire (module 4, decision Q4) : lecture seule,
+    # indicatives ; la regle RG36 porte sur le lot.
+    prix_revient_par_exemplaire = serializers.SerializerMethodField()
+    prix_vente_par_exemplaire = serializers.SerializerMethodField()
+    prix_vente_min_par_exemplaire = serializers.SerializerMethodField()
+    prix_vente_max_par_exemplaire = serializers.SerializerMethodField()
+    # Signal de revision du catalogue (module 3) : lecture seule, aucun
+    # recalcul. Absent des listes pour ne pas ajouter une requete par devis.
+    indicateur_catalogue = serializers.SerializerMethodField()
 
     class Meta:
         model = Devis
         fields = [
             "id", "commande", "produit_catalogue", "options_ajustees",
-            "prix_revient", "prix_vente", "duree_production",
+            "prix_revient", "prix_vente", "prix_vente_min", "prix_vente_max",
+            "avertissement_marge",
+            "prix_revient_par_exemplaire", "prix_vente_par_exemplaire",
+            "prix_vente_min_par_exemplaire", "prix_vente_max_par_exemplaire",
+            "indicateur_catalogue", "duree_production",
             "date_devis", "valide", "valide_par", "estimation_ia",
             "pluriannuel", "duree_contrat_annees", "taux_inflation_projete",
             "lignes_devis", "remarques_lignes",
@@ -291,6 +656,34 @@ class DevisSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["date_devis", "valide_par", "estimation_ia", "lignes_devis"]
         extra_kwargs = {"prix_revient": {"required": False}}
+
+    def get_avertissement_marge(self, obj):
+        """
+        Message d'ecart a la fourchette de marge (RG36) pour un brouillon,
+        None sinon.
+
+        Aucun controle n'est rejete ici : la decision Q3 autorise un brouillon
+        hors bande pendant les ajustements, a la condition expresse que
+        l'avertissement soit visible. Un devis deja validé n'est pas affiche :
+        il est engage (RG16) et aucun recalcul ne viendra le rattraper.
+        """
+        if obj.valide:
+            return None
+        return obj.erreur_prix_vente_hors_marge(obj.prix_vente)
+
+    def get_prix_revient_par_exemplaire(self, obj):
+        return obj.prix_revient_par_exemplaire()
+
+    def get_prix_vente_par_exemplaire(self, obj):
+        return calculs.prix_par_exemplaire(obj.prix_vente, obj.commande.quantite)
+
+    def get_prix_vente_min_par_exemplaire(self, obj):
+        borne_min, _ = obj.bornes_prix_vente_par_exemplaire()
+        return borne_min
+
+    def get_prix_vente_max_par_exemplaire(self, obj):
+        _, borne_max = obj.bornes_prix_vente_par_exemplaire()
+        return borne_max
 
     def get_estimation_ia(self, obj):
         from apps.ia.models import EstimationIA
@@ -318,6 +711,27 @@ class DevisSerializer(serializers.ModelSerializer):
                 ligne_devis__devis=obj
             ).select_related("poste")
         return LigneOperationDevisSerializer(lignes, many=True).data
+
+    def get_prix_vente_min(self, obj):
+        borne_min, _ = obj.bornes_prix_vente()
+        return borne_min
+
+    def get_indicateur_catalogue(self, obj):
+        """
+        Module 3 : indique si le catalogue a ete revise depuis l'etablissement
+        du devis, sur les valeurs ayant servi a son chiffrage.
+
+        Retourne None pour un devis valide (le chiffrage est fige par RG16 : la
+        mention ne declencherait aucun acte) et None hors de la fiche detail
+        (flag pose par la vue), afin de ne pas surcharger les listes.
+        """
+        if obj.valide or not self.context.get("avec_indicateur_catalogue"):
+            return None
+        return obj.modifications_catalogue_depuis_etablissement()
+
+    def get_prix_vente_max(self, obj):
+        _, borne_max = obj.bornes_prix_vente()
+        return borne_max
 
     def validate_remarques_lignes(self, valeur):
         """RG30 : les remarques ne sont acceptées qu'à la création d'un devis catalogue."""
@@ -368,6 +782,32 @@ class DevisSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"prix_revient": "Le prix de revient ne peut pas être négatif."})
         if attrs.get("prix_vente", getattr(self.instance, "prix_vente", None)) is not None and attrs.get("prix_vente", getattr(self.instance, "prix_vente", None)) < 0:
             raise serializers.ValidationError({"prix_vente": "Le prix de vente ne peut pas être négatif."})
+        # RG36 (module 4, decisions Q2 et Q3) : la bande de marge est exigible
+        # (1) quand le client modifie le prix de vente et (2) au moment ou le
+        # devis passe a l'etat valide — l'acte qui engage l'INM. Un brouillon
+        # peut rester hors bande pendant les ajustements : l'ecart est expose
+        # en lecture (champ avertissement_marge) et le refus n'intervient
+        # qu'a la validation. Les devis pluriannuels echappent au controle :
+        # leur prix de vente est une projection serveur (RG22), pas une saisie
+        # manipulable par le client.
+        prix_vente_saisi = attrs.get("prix_vente", None)
+        pluriannuel_courant = attrs.get("pluriannuel", getattr(self.instance, "pluriannuel", False))
+        passage_a_valide = (
+            attrs.get("valide", False) is True
+            and not getattr(self.instance, "valide", False)
+        )
+        if (
+            self.instance is not None
+            and self.instance.produit_catalogue is not None
+            and not pluriannuel_courant
+            and (prix_vente_saisi is not None or passage_a_valide)
+        ):
+            prix_vente_a_controle = (
+                prix_vente_saisi if prix_vente_saisi is not None else self.instance.prix_vente
+            )
+            message = self.instance.erreur_prix_vente_hors_marge(prix_vente_a_controle)
+            if message:
+                raise serializers.ValidationError({"prix_vente": message})
         # UC-13 / tableau des acteurs (Agent SDO) : « modifie un devis tant
         # qu'il n'est pas validé ». Un devis déjà validé (self.instance.valide
         # True) ne peut plus être modifié, hormis la re-confirmation sans
@@ -420,6 +860,7 @@ class DevisSerializer(serializers.ModelSerializer):
 
 class CommandeSerializer(serializers.ModelSerializer):
     organisme_nom = serializers.CharField(source="organisme.nom", read_only=True)
+    client_nom = serializers.CharField(source="client.nom", read_only=True)
     devis = DevisSerializer(read_only=True)
     a_un_dossier = serializers.SerializerMethodField()
 
@@ -429,7 +870,8 @@ class CommandeSerializer(serializers.ModelSerializer):
             "id", "numero", "date_commande", "statut", "delai_contractuel",
             "date_livraison_souhaitee",
             "nature", "type_document", "quantite", "atelier", "est_fictif",
-            "organisme", "organisme_nom", "cree_par", "devis", "a_un_dossier",
+            "organisme", "organisme_nom", "client", "client_nom",
+            "cree_par", "devis", "a_un_dossier",
         ]
         read_only_fields = ["numero", "date_commande", "cree_par", "est_fictif", "statut"]
 
@@ -443,6 +885,21 @@ class CommandeSerializer(serializers.ModelSerializer):
             "delai_contractuel",
             getattr(self.instance, "delai_contractuel", None),
         )
+
+        # Module 12 : le client eventuel doit appartenir a l'organisme de la
+        # commande. On ne fait pas confiance au seul frontend (spec §4, §8) :
+        # un client d'un autre organisme est refuse, meme si l'identifiant est
+        # valable. `organisme` est obligatoire (contract preserve), donc on
+        # peut toujours comparer.
+        client = attrs.get("client", getattr(self.instance, "client", None))
+        if client is not None and organisme is not None and client.organisme_id != organisme.pk:
+            raise serializers.ValidationError({
+                "client": (
+                    "Le client selectionne n'appartient pas a l'organisme de "
+                    "cette commande. Choisissez un client de cet organisme, "
+                    "ou changez d'organisme."
+                )
+            })
 
         # RG21 : la nature (sur confection / standardisee) determine le
         # circuit de devis applique des la creation et ne peut plus changer
@@ -469,7 +926,7 @@ class CommandeSerializer(serializers.ModelSerializer):
             if devis is not None:
                 champs_proteges = {
                     "organisme", "delai_contractuel", "date_livraison_souhaitee",
-                    "nature", "type_document", "quantite", "atelier",
+                    "nature", "type_document", "quantite", "atelier", "client",
                 }
                 modifies = [
                     champ for champ in champs_proteges
@@ -518,6 +975,16 @@ class EtapeProductionSerializer(serializers.ModelSerializer):
             for champ in ("dossier", "ordre", "poste"):
                 if champ in attrs and attrs[champ] != getattr(self.instance, champ):
                     raise serializers.ValidationError({champ: "Ce champ ne peut pas être modifié sur une étape existante."})
+        # RG17 : la creation d'une etape passe par une liste, ou DRF n'appelle
+        # pas has_object_permission. Un Chef pourrait donc adresser un dossier
+        # d'un autre atelier en devinant son identifiant : on verrouille ici le
+        # rattachement a l'atelier dont il a la charge.
+        dossier = attrs.get("dossier") or getattr(self.instance, "dossier", None)
+        request = self.context.get("request")
+        if request is not None and not atelier_accessible_pour_ecriture(request, dossier):
+            raise serializers.ValidationError(
+                {"dossier": "Ce dossier n'appartient pas a votre atelier (RG17)."}
+            )
         return attrs
 
 
@@ -539,8 +1006,14 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
         # une insertion avec commande_id / atelier_id NULL -> erreur 500
         # ORA-01400 au lieu de creer le dossier. La commande reste non modifiable
         # apres la creation (garde dans validate()).
+        # `atelier` est en lecture seule : la valeur n'est jamais fournie par le
+        # client, elle est derivee de la commande dans validate() (a la creation)
+        # ou figee ensuite (la reaffectation releve de la regle metier Q6, non
+        # validee). La configuration retractait `extra_kwargs = {"atelier":
+        # {"required": False}}` en plus d'un `read_only_fields` : redondant et
+        # contradictoire (un champ lecture seule n'est jamais requis), supprime
+        # sans changer le comportement.
         read_only_fields = ["numero_dossier", "date_creation", "atelier", "date_cloture"]
-        extra_kwargs = {"atelier": {"required": False}}
 
     def validate(self, attrs):
         """RG5 : dossier cree uniquement pour une commande validee, une seule fois."""
@@ -577,6 +1050,37 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"commande": "La commande d'un dossier de fabrication ne peut pas être modifiée."}
                 )
+
+        # Module 7 (G) : cloture coherentee du dossier. Passer a TERMINE est
+        # refuse quand du travail est encore ouvert — etape EN_COURS, execution
+        # EN_COURS, ou execution terminee non validee par le Chef d'atelier
+        # (la validation §E devient prerequis de cloture). Regle volontairement
+        # limitee a l'encours : imposer toutes les etapes TERMINEE bloquerait
+        # des parcours existants (tests P2, facturation RG13) et releve d'une
+        # decision metier non etablie, signalee au rapport.
+        statut_effectif = attrs.get("statut_production")
+        if (
+            self.instance is not None
+            and statut_effectif == DossierFabrication.Statut.TERMINE
+            and self.instance.statut_production != DossierFabrication.Statut.TERMINE
+        ):
+            bloquants = []
+            if self.instance.etapes.filter(statut=EtapeProduction.Statut.EN_COURS).exists():
+                bloquants.append("des étapes de production sont encore en cours")
+            executions = self.instance.executions_operation
+            if executions.filter(statut=ExecutionOperation.Statut.EN_COURS).exists():
+                bloquants.append("des exécutions d'opération sont encore en cours")
+            if executions.filter(
+                statut=ExecutionOperation.Statut.EXECUTEE, valide_par__isnull=True
+            ).exists():
+                bloquants.append("des exécutions terminées n'ont pas été validées par le Chef d'atelier")
+            if bloquants:
+                raise serializers.ValidationError({
+                    "statut_production": (
+                        "Clôture impossible : " + ", ".join(bloquants)
+                        + ". Terminez et faites valider le travail en cours avant de clôturer."
+                    )
+                })
 
         # Correctif : Commande.atelier (texte, choisi des la creation de la
         # commande pour l'estimation IA) et DossierFabrication.atelier (FK,
@@ -624,26 +1128,41 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
     @staticmethod
     def _synchroniser_statut_commande(dossier):
         """
-        Correctif : le statut EN_PRODUCTION d'une commande n'etait jamais
-        applique par l'application (seul le seed fictif le posait). Des que
-        le chef d'atelier fait passer un dossier en cours (EN_COURS), la
-        commande associee devient EN_PRODUCTION ; si le dossier revient a
-        CREE, elle repasse VALIDEE. La livraison (LIVREE) reste declenchee
-        uniquement par l'emission de la facture definitive (RG13), jamais
-        par le statut du dossier. Les statuts ANNULEE/LIVREE ne sont jamais
-        ecrases.
+        Synchronise le statut de la commande avec celui de son dossier, en
+        n'utilisant QUE les transitions deja en vigueur dans le projet :
+
+          - EN_COURS : une commande validee passe en production (EN_PRODUCTION)
+            des que le Chef lance le dossier (RG17) ;
+          - CREE : une commande en production revient a validee si le dossier
+            est referme (reouverture) ;
+          - TERMINE : ne modifie VOLONTAIREMENT PAS le statut de la commande.
+            La fin de fabrication n'est pas la livraison : le statut LIVREE est
+            pose exclusivement par l'emission de la facture definitive (RG13,
+            cf. apps.facturation.views.FactureListCreateView.perform_create),
+            laquelle exige justement un dossier TERMINE. Aucun statut
+            intermediaire « production terminee » n'existe dans Commande.Statut ;
+            en inventer un, ou pousser LIVREE ici, fausserait le circuit de
+            facturation et la regle RG13. Une commande reste donc EN_PRODUCTION
+            tant qu'elle n'a pas ete facturee, meme si son dossier est clos.
+
+        Les statuts ANNULEE et LIVREE ne sont jamais ecrases : une commande deja
+        livree ou annulee ne peut pas revenir en arriere du seul fait d'une
+        ecriture sur son dossier.
 
         Correction P1 : save() remplace queryset.update() pour que le passage
         EN_PRODUCTION / VALIDEE declenche la notification automatique RG18.
         """
         commande = dossier.commande
         statut_commande = commande.statut
+        if statut_commande in (Commande.Statut.ANNULEE, Commande.Statut.LIVREE):
+            return
         if dossier.statut_production == DossierFabrication.Statut.EN_COURS and statut_commande == Commande.Statut.VALIDEE:
             commande.statut = Commande.Statut.EN_PRODUCTION
             commande.save(update_fields=["statut"])
         elif dossier.statut_production == DossierFabrication.Statut.CREE and statut_commande == Commande.Statut.EN_PRODUCTION:
             commande.statut = Commande.Statut.VALIDEE
             commande.save(update_fields=["statut"])
+        # TERMINE : aucun changement volontaire (RG13, la livraison releve de la facture).
 
 
 class ArticleSerializer(serializers.ModelSerializer):
@@ -700,19 +1219,28 @@ class MouvementStockSerializer(serializers.ModelSerializer):
 
         type_mouvement = attrs.get("type_mouvement")
         dossier = attrs.get("dossier")
-        if type_mouvement == MouvementStock.TypeMouvement.SORTIE and dossier is None:
-            raise serializers.ValidationError(
-                {"dossier": "Une sortie physique doit être rattachée à un dossier de fabrication."}
-            )
 
-        # Pré-contrôle RG11 (disponible) pour renvoyer une 400 claire avant
-        # le verrou atomique du modèle. La vérification définitive reste dans
-        # MouvementStock.save() (select_for_update).
+        # Module 5 (decision 4.2) : reservation, sortie et liberation s'imputent
+        # sur le solde reserve par UN dossier. Sans dossier, la quantite ne peut
+        # plus etre consommee ni liberee ensuite, et le blocage de capacite
+        # devient invisible. L'ENTREE reste autorisee sans dossier (apport du
+        # magasin : aucune regle existante ne l'assortit d'un dossier). Le
+        # controle definitif vit aussi dans MouvementStock.clean(), pour couvrir
+        # l'admin et l'ORM direct.
+        if type_mouvement in MouvementStock.TYPES_EXIGEANT_UN_DOSSIER and dossier is None:
+            raise serializers.ValidationError({
+                "dossier": (
+                    "Une réservation, une sortie ou une libération doit être "
+                    "rattachée à un dossier de fabrication."
+                )
+            })
+
+        # Pre- controles avant le verrou atomique du modele, pour renvoyer une
+        # 400 lisible. La verification autoritaire (sous select_for_update)
+        # reste dans MouvementStock.save().
         article = attrs.get("article")
-        if article is not None and type_mouvement in (
-            MouvementStock.TypeMouvement.SORTIE,
-            MouvementStock.TypeMouvement.RESERVATION,
-        ):
+        if article is not None and type_mouvement == MouvementStock.TypeMouvement.RESERVATION:
+            # RG11 : on ne reserve que ce qui est disponible.
             disponible = article.quantite_stock - article.quantite_reservee
             if disponible < quantite:
                 raise serializers.ValidationError({
@@ -720,6 +1248,27 @@ class MouvementStockSerializer(serializers.ModelSerializer):
                         f"Quantité disponible insuffisante (RG11) : "
                         f"{disponible} {article.unite} disponible(s), "
                         f"{quantite} demandé(s)."
+                    )
+                })
+        elif (
+            article is not None
+            and dossier is not None
+            and type_mouvement
+            in (
+                MouvementStock.TypeMouvement.SORTIE,
+                MouvementStock.TypeMouvement.LIBERATION,
+            )
+        ):
+            # Decisions 4.4 et 4.5 : une sortie comme une liberation ne peuvent
+            # depasser le solde propre au dossier (reservations - sorties -
+            # liberations), calcule par l'helper unique du modele.
+            couverte = MouvementStock.quantite_couverte_par_dossier(article.pk, dossier.pk)
+            if quantite > couverte:
+                raise serializers.ValidationError({
+                    "quantite": (
+                        f"Quantité réservée par ce dossier insuffisante (RG11/RG34) : "
+                        f"{couverte} {article.unite} encore réservé(s) pour "
+                        f"« {article.designation} », {quantite} demandé(s)."
                     )
                 })
 

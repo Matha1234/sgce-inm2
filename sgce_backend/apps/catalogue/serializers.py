@@ -1,13 +1,47 @@
 from rest_framework import serializers
 
+from . import calculs
 from .models import (
     Composant,
     FamilleProduit,
     LigneMatierePremiere,
     LigneOperation,
+    ModificationValeurCatalogue,
     PosteDeCharge,
     Produit,
 )
+
+
+class ModificationValeurCatalogueSerializer(serializers.ModelSerializer):
+    """
+    Lecture seule du journal des prix et couts (module 3).
+
+    Aucun champ d'ecriture n'est expose : le journal est alimente par
+    apps.catalogue.services au moment d'une modification autorisee de la valeur
+    courante. Les valeurs sont rendues en chaine pour conserver l'exactitude
+    des decimales enregistrees (l'interface les formate a l'affichage).
+    """
+
+    cible_libelle = serializers.CharField(source="get_cible_display", read_only=True)
+    modifie_par_nom = serializers.SerializerMethodField()
+
+    def get_modifie_par_nom(self, obj):
+        if not obj.modifie_par_id:
+            return None
+        return obj.modifie_par.get_full_name() or obj.modifie_par.username
+
+    class Meta:
+        model = ModificationValeurCatalogue
+        fields = [
+            "id", "cible", "cible_libelle", "cible_id", "cible_nom",
+            "valeur_avant", "valeur_apres", "unite", "devise",
+            "modifie_par", "modifie_par_nom", "date_modification", "justification",
+        ]
+        read_only_fields = [
+            "id", "cible", "cible_id", "cible_nom",
+            "valeur_avant", "valeur_apres", "unite", "devise",
+            "modifie_par", "date_modification", "justification",
+        ]
 
 
 class FamilleProduitSerializer(serializers.ModelSerializer):
@@ -91,15 +125,30 @@ class ProduitSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         """
-        RG36 : la fourchette marge_min / marge_max est la seule source de
-        vérité du contrôle du prix de revient (qualification SOUS_MARGE,
-        DANS_LA_NORME, SUR_MARGE). `Produit.clean()` porte la même règle mais
-        DRF n'appelle pas full_clean() : sans ce contrôle, une correction de
-        produit via l'API pourrait inverser la fourchette et fausser tous les
-        contrôles déjà calculés.
+        RG36 : la fourchette marge_min / marge_max borne le prix de vente des
+        devis qui instancient ce produit. `Produit.clean()` porte les memes
+        regles mais DRF n'appelle pas full_clean() : sans ce controle, une
+        correction de produit via l'API pourrait inverser la fourchette, ou
+        saisir une marge a 100 % et plus, ce qui annule le denominateur de
+        PV = PR / (1 - marge/100) et rendrait le controle RG36 inoperant
+        (module 4, C5 et decision Q6).
         """
         marge_min = attrs.get("marge_min", getattr(self.instance, "marge_min", None))
         marge_max = attrs.get("marge_max", getattr(self.instance, "marge_max", None))
+        for champ, valeur in (("marge_min", marge_min), ("marge_max", marge_max)):
+            if valeur is not None and valeur < 0:
+                # Règle reprise de Produit.clean() : DRF n'appelle pas
+                # full_clean(), donc sans ce miroir l'API accepterait une marge
+                # négative que le modèle refuse (module 4, décision Q6).
+                raise serializers.ValidationError({champ: "La marge ne peut pas être négative."})
+            if valeur is not None and valeur >= Produit.MARGE_FORMULE_MAX:
+                raise serializers.ValidationError({
+                    champ: (
+                        f"La marge doit rester strictement inferieure a 100 % : au-dela, le prix de "
+                        "vente minimal calcule sur le prix de revient n'existe plus et le controle "
+                        "RG36 serait inoperant (module 4)."
+                    )
+                })
         if marge_min is not None and marge_max is not None and marge_min > marge_max:
             raise serializers.ValidationError({
                 "marge_max": (
@@ -120,10 +169,27 @@ class ProduitEstimationInputSerializer(serializers.Serializer):
         produit = self.validated_data["produit"]
         quantite = self.validated_data["quantite"]
         resultat = produit.calculer_prix_revient(quantite)
+        # Module 4 (C13, decision Q4) : l'estimation prealable expose deja les
+        # bornes de marge (RG36) et les valeurs ramenrees a l'exemplaire, pour
+        # que l'Agent SDO voie la plage autorisee AVANT de creer le devis au
+        # lieu de la decouvrir a la rejection. Ces bornes proviennent du meme
+        # calcul que celui du devis (apps.catalogue.calculs) : elles ne peuvent
+        # plus diverger du prix de revient retenu.
+        prix_revient = resultat["prix_revient"]
+        borne_min, borne_max = calculs.bornes_prix_vente(
+            prix_revient, produit.marge_min, produit.marge_max
+        )
         return {
             "produit": produit.id,
             "produit_nom": produit.nom,
             "quantite": quantite,
-            "prix_revient_catalogue": resultat["prix_revient"],
+            "prix_revient_catalogue": prix_revient,
+            "prix_revient_par_exemplaire": calculs.prix_par_exemplaire(prix_revient, quantite),
+            "marge_min": produit.marge_min,
+            "marge_max": produit.marge_max,
+            "prix_vente_min": borne_min,
+            "prix_vente_max": borne_max,
+            "prix_vente_min_par_exemplaire": calculs.prix_par_exemplaire(borne_min, quantite),
+            "prix_vente_max_par_exemplaire": calculs.prix_par_exemplaire(borne_max, quantite),
             "detail_composants": resultat["detail_composants"],
         }

@@ -8,6 +8,8 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import CloseIcon from "@mui/icons-material/Close";
 import PaidIcon from "@mui/icons-material/Paid";
+import HistoryIcon from "@mui/icons-material/History";
+import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
 import PictureAsPdfIcon from "@mui/icons-material/PictureAsPdf";
@@ -15,7 +17,8 @@ import TableChartIcon from "@mui/icons-material/TableChart";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 import { useSelector } from "react-redux";
 import {
-  creerFacture, listerDossiers, listerFactures, modifierStatutPaiement, recupererCommande,
+  creerFacture, listerDossiers, listerEncaissements, listerFactures,
+  modifierStatutPaiement, recupererCommande, telechargerJustificatifEncaissement,
 } from "../api/commandesApi";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
@@ -44,6 +47,20 @@ const COULEUR_PAIEMENT = {
   PAYEE: "success",
   IMPAYEE: "error",
 };
+
+// Module 9 (§7) : le backend ne connaît qu'une liste de modes — hypothèse
+// documentée (aucune liste INM n'existe dans le code ni les documents).
+const LIBELLES_MODE_PAIEMENT = {
+  VIREMENT: "Virement bancaire",
+  CHEQUE: "Chèque",
+  ESPECES: "Espèces",
+  AUTRE: "Autre",
+};
+
+function dateLocaleVersISO(d = new Date()) {
+  const zero = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${zero(d.getMonth() + 1)}-${zero(d.getDate())}`;
+}
 
 function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees.results || [];
@@ -131,6 +148,16 @@ export default function FacturesListPage() {
   // P2 : suivi d'encaissement — seul champ modifiable d'une facture émise.
   const [statutPaiementCible, setStatutPaiementCible] = useState("");
   const [paiementEnCours, setPaiementEnCours] = useState(false);
+  // Module 9 : éléments de constatation (facultatifs) + historique.
+  const [datePaiement, setDatePaiement] = useState("");
+  const [modePaiement, setModePaiement] = useState("");
+  const [referencePaiement, setReferencePaiement] = useState("");
+  const [motifPaiement, setMotifPaiement] = useState("");
+  const [justificatif, setJustificatif] = useState(null);
+  const [erreursPaiement, setErreursPaiement] = useState({});
+  const [encaissements, setEncaissements] = useState([]);
+  const [chargementEncaissements, setChargementEncaissements] = useState(false);
+  const [telechargementEnCoursId, setTelechargementEnCoursId] = useState(null);
 
   const charger = () => {
     setChargement(true);
@@ -245,16 +272,46 @@ export default function FacturesListPage() {
     }
   };
 
+  const chargerEncaissements = (factureId) => {
+    setChargementEncaissements(true);
+    listerEncaissements(factureId)
+      .then((d) => setEncaissements(Array.isArray(d) ? d : d.results || []))
+      .catch(() => setEncaissements([]))
+      .finally(() => setChargementEncaissements(false));
+  };
+
   const ouvrirDetail = (facture) => {
     setFactureDetail(facture);
     setStatutPaiementCible(facture.statut_paiement || "");
+    // Module 9 : réinitialise le formulaire de constatation et charge l'historique.
+    setDatePaiement(dateLocaleVersISO());
+    setModePaiement("");
+    setReferencePaiement("");
+    setMotifPaiement("");
+    setJustificatif(null);
+    setErreursPaiement({});
+    chargerEncaissements(facture.id);
   };
 
   const gererEnregistrementPaiement = async () => {
     if (!factureDetail || statutPaiementCible === factureDetail.statut_paiement) return;
     setPaiementEnCours(true);
+    setErreursPaiement({});
+    // FormData : permet le justificatif en multipart ; les champs de
+    // constatation ne sortent que pour le statut concerné (§7).
+    const donnees = new FormData();
+    donnees.append("statut_paiement", statutPaiementCible);
+    if (statutPaiementCible === "PAYEE") {
+      if (datePaiement) donnees.append("date_paiement", datePaiement);
+      if (modePaiement) donnees.append("mode_paiement", modePaiement);
+      if (referencePaiement.trim()) donnees.append("reference", referencePaiement.trim());
+      if (justificatif) donnees.append("justificatif", justificatif);
+    }
+    if (statutPaiementCible === "IMPAYEE" && motifPaiement.trim()) {
+      donnees.append("note", motifPaiement.trim());
+    }
     try {
-      const factureModifiee = await modifierStatutPaiement(factureDetail.id, statutPaiementCible);
+      const factureModifiee = await modifierStatutPaiement(factureDetail.id, donnees);
       const statut = factureModifiee.statut_paiement || statutPaiementCible;
       setFactureDetail((courante) => (courante ? { ...courante, statut_paiement: statut } : courante));
       setFactures((courantes) =>
@@ -266,10 +323,45 @@ export default function FacturesListPage() {
           statut: tRef("facturation.statutsPaiement", statut, LIBELLES_PAIEMENT),
         })
       );
-    } catch {
+      setJustificatif(null);
+      setReferencePaiement("");
+      setMotifPaiement("");
+      chargerEncaissements(factureDetail.id);
+    } catch (err) {
+      // Le backend répond un dictionnaire {champ: [messages]} (core/errors.py)
+      // — on affiche le premier message sous le champ concerné (§11).
+      const detail = err.response?.data || {};
+      const mappe = {};
+      Object.entries(detail).forEach(([cle, valeur]) => {
+        if (typeof valeur === "string") mappe[cle] = valeur;
+        else if (Array.isArray(valeur) && valeur.length) mappe[cle] = String(valeur[0]);
+      });
+      setErreursPaiement(mappe);
       afficherErreur(t("facturation.paiement.erreur"));
     } finally {
       setPaiementEnCours(false);
+    }
+  };
+
+  /** Module 9 (§7) : téléchargement authentifié du justificatif. */
+  const gererTelechargementJustificatif = async (enc) => {
+    if (!factureDetail) return;
+    setTelechargementEnCoursId(enc.id);
+    try {
+      const reponse = await telechargerJustificatifEncaissement(factureDetail.id, enc.id);
+      const disposition = reponse.headers?.["content-disposition"] || "";
+      const correspondance = disposition.match(/filename="?([^";]+)"?/);
+      const lien = document.createElement("a");
+      lien.href = window.URL.createObjectURL(reponse.data);
+      lien.download = correspondance?.[1] || `justificatif-${enc.id}.pdf`;
+      document.body.appendChild(lien);
+      lien.click();
+      lien.remove();
+      window.URL.revokeObjectURL(lien.href);
+    } catch {
+      afficherErreur(t("facturation.paiement.erreurTelechargement"));
+    } finally {
+      setTelechargementEnCoursId(null);
     }
   };
 
@@ -541,7 +633,7 @@ export default function FacturesListPage() {
         open={Boolean(factureDetail)}
         onClose={() => setFactureDetail(null)}
         fullWidth
-        maxWidth="xs"
+        maxWidth="sm"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("facturation.detail.titre")}
@@ -585,7 +677,10 @@ export default function FacturesListPage() {
 
               <Divider sx={{ my: 0.5 }} />
 
-              {/* P2 : statut de paiement — seul élément modifiable d'une facture émise. */}
+              {/* Module 9 : constatation d'encaissement — le statut reste le
+                  seul élément modifiable de la facture (P2), mais chaque
+                  évolution est journalisée avec date, référence, mode,
+                  motif et justificatif (lecture seule ensuite). */}
               <Box>
                 <Stack direction="row" spacing={1} alignItems="center">
                   <PaidIcon fontSize="small" sx={{ color: "text.secondary" }} />
@@ -594,7 +689,7 @@ export default function FacturesListPage() {
                   </Typography>
                 </Stack>
                 {peutEmettre ? (
-                  <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
+                  <Stack spacing={1.25} sx={{ mt: 1 }}>
                     <TextField
                       select
                       size="small"
@@ -602,6 +697,8 @@ export default function FacturesListPage() {
                       label={t("facturation.colonnes.statutPaiement")}
                       value={statutPaiementCible}
                       onChange={(e) => setStatutPaiementCible(e.target.value)}
+                      error={Boolean(erreursPaiement.statut_paiement)}
+                      helperText={erreursPaiement.statut_paiement}
                     >
                       {Object.keys(LIBELLES_PAIEMENT).map((code) => (
                         <MenuItem key={code} value={code}>
@@ -609,13 +706,84 @@ export default function FacturesListPage() {
                         </MenuItem>
                       ))}
                     </TextField>
+
+                    {statutPaiementCible === "PAYEE" && (
+                      <>
+                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                          <TextField
+                            size="small"
+                            type="date"
+                            fullWidth
+                            label={t("facturation.paiement.date")}
+                            value={datePaiement}
+                            onChange={(e) => setDatePaiement(e.target.value)}
+                            error={Boolean(erreursPaiement.date_paiement)}
+                            helperText={erreursPaiement.date_paiement}
+                            slotProps={{ inputLabel: { shrink: true } }}
+                          />
+                          <TextField
+                            select
+                            size="small"
+                            fullWidth
+                            label={t("facturation.paiement.mode")}
+                            value={modePaiement}
+                            onChange={(e) => setModePaiement(e.target.value)}
+                            error={Boolean(erreursPaiement.mode_paiement)}
+                            helperText={erreursPaiement.mode_paiement}
+                          >
+                            <MenuItem value="">{VALEUR_VIDE}</MenuItem>
+                            {Object.keys(LIBELLES_MODE_PAIEMENT).map((code) => (
+                              <MenuItem key={code} value={code}>
+                                {tRef("facturation.modesPaiement", code, LIBELLES_MODE_PAIEMENT)}
+                              </MenuItem>
+                            ))}
+                          </TextField>
+                        </Stack>
+                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                          <TextField
+                            size="small"
+                            fullWidth
+                            label={t("facturation.paiement.reference")}
+                            value={referencePaiement}
+                            onChange={(e) => setReferencePaiement(e.target.value)}
+                            error={Boolean(erreursPaiement.reference)}
+                            helperText={erreursPaiement.reference}
+                          />
+                          <TextField
+                            size="small"
+                            fullWidth
+                            type="file"
+                            label={t("facturation.paiement.justificatif")}
+                            onChange={(e) => setJustificatif(e.target.files?.[0] || null)}
+                            error={Boolean(erreursPaiement.justificatif)}
+                            helperText={erreursPaiement.justificatif || justificatif?.name}
+                            slotProps={{ htmlInput: { accept: ".pdf,.jpg,.jpeg,.png,.webp" } }}
+                          />
+                        </Stack>
+                      </>
+                    )}
+
+                    {statutPaiementCible === "IMPAYEE" && (
+                      <TextField
+                        size="small"
+                        fullWidth
+                        multiline
+                        minRows={2}
+                        label={t("facturation.paiement.motif")}
+                        value={motifPaiement}
+                        onChange={(e) => setMotifPaiement(e.target.value)}
+                        error={Boolean(erreursPaiement.note)}
+                        helperText={erreursPaiement.note || t("facturation.paiement.motifObligatoire")}
+                      />
+                    )}
+
                     <Button
                       size="small"
                       variant="contained"
                       onClick={gererEnregistrementPaiement}
                       disabled={paiementEnCours || statutPaiementCible === factureDetail.statut_paiement}
                       startIcon={paiementEnCours ? <CircularProgress size={16} color="inherit" /> : <SaveOutlinedIcon />}
-                      sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
+                      sx={{ alignSelf: "flex-start", whiteSpace: "nowrap" }}
                     >
                       {t("facturation.paiement.enregistrer")}
                     </Button>
@@ -631,6 +799,89 @@ export default function FacturesListPage() {
                 <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
                   {t("facturation.paiement.helper")}
                 </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                  {t("facturation.paiement.regleCourante")}
+                </Typography>
+              </Box>
+
+              <Divider sx={{ my: 0.5 }} />
+
+              {/* Module 9 (§4) : historique des constatations — lecture seule,
+                  aucune écriture ne peut être modifiée ni supprimée. */}
+              <Box>
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <HistoryIcon fontSize="small" sx={{ color: "text.secondary" }} />
+                  <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
+                    {t("facturation.paiement.historique")}
+                  </Typography>
+                </Stack>
+                {chargementEncaissements ? (
+                  <Box sx={{ display: "flex", justifyContent: "center", py: 1.5 }}>
+                    <CircularProgress size={20} />
+                  </Box>
+                ) : encaissements.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
+                    {t("facturation.paiement.historiqueVide")}
+                  </Typography>
+                ) : (
+                  <Stack spacing={1} sx={{ mt: 1 }}>
+                    {encaissements.map((enc) => (
+                      <Paper key={enc.id} variant="outlined" sx={{ p: 1, borderRadius: 1.5 }}>
+                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                          <Chip
+                            size="small"
+                            label={`${tRef("facturation.statutsPaiement", enc.ancien_statut, LIBELLES_PAIEMENT)} → ${tRef("facturation.statutsPaiement", enc.nouveau_statut, LIBELLES_PAIEMENT)}`}
+                            color={COULEUR_PAIEMENT[enc.nouveau_statut] || "default"}
+                          />
+                          <Typography variant="caption" color="text.secondary">
+                            {formaterDate(enc.date_paiement, locale)}
+                          </Typography>
+                          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                            {`${formaterNombre(enc.montant_constate, locale)} Ar`}
+                          </Typography>
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                          {[
+                            enc.mode_paiement
+                              ? `${t("facturation.paiement.mode")}: ${tRef("facturation.modesPaiement", enc.mode_paiement, LIBELLES_MODE_PAIEMENT)}`
+                              : null,
+                            enc.reference
+                              ? `${t("facturation.paiement.reference")}: ${enc.reference}`
+                              : null,
+                            enc.note || null,
+                            enc.auteur_nom
+                              ? `${t("facturation.paiement.auteur")}: ${enc.auteur_nom}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" — ") || VALEUR_VIDE}
+                        </Typography>
+                        {enc.a_justificatif && peutEmettre && (
+                          <Button
+                            size="small"
+                            onClick={() => gererTelechargementJustificatif(enc)}
+                            disabled={Boolean(telechargementEnCoursId)}
+                            startIcon={
+                              telechargementEnCoursId === enc.id ? (
+                                <CircularProgress size={14} color="inherit" />
+                              ) : (
+                                <FileDownloadOutlinedIcon sx={{ fontSize: 16 }} />
+                              )
+                            }
+                            sx={{ mt: 0.5 }}
+                          >
+                            {t("facturation.paiement.telecharger")}
+                          </Button>
+                        )}
+                        {enc.a_justificatif && !peutEmettre && (
+                          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                            {t("facturation.paiement.justificatifPresent")}
+                          </Typography>
+                        )}
+                      </Paper>
+                    ))}
+                  </Stack>
+                )}
               </Box>
 
               <Divider sx={{ my: 0.5 }} />

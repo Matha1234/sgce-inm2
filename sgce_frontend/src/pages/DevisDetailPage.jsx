@@ -27,6 +27,7 @@ import BoutonExport from "../components/common/BoutonExport";
 import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
+import { decrirePlagePrix } from "../utils/prix";
 
 function LigneInfo({ libelle, valeur }) {
   return (
@@ -340,6 +341,22 @@ export default function DevisDetailPage() {
         titreVariant="h6"
       />
 
+      {/* Module 3 : signal de lecture seule — le catalogue a été révisé après
+          l'établissement du devis. Aucun montant n'est recalculé : le devis
+          garde les valeurs qui ont servi au chiffrage (RG39, RG16). */}
+      {devis.indicateur_catalogue?.a_reviser && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          <Typography variant="body2" sx={{ fontWeight: 700 }}>
+            {t("devisDetail.cataloguePerimeTitre")}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {t("devisDetail.cataloguePerimeMessage", {
+              n: devis.indicateur_catalogue.nombre_modifications,
+            })}
+          </Typography>
+        </Alert>
+      )}
+
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mb: 2 }} flexWrap="wrap">
         <Chip
           label={devis.valide ? t("devisDetail.chipValide") : t("devisDetail.chipBrouillon")}
@@ -447,6 +464,22 @@ export default function DevisDetailPage() {
         </Alert>
       )}
 
+      {/* Module 4 (décision Q3) : un brouillon a le droit de rester hors bande
+          pendant les ajustements, mais il doit le SAVOIR. Le blocage, lui, est
+          serveur (RG36 à la validation, décision Q2) : ce bandeau n'est donc
+          pas un simple confort, c'est la seule visibilité de l'écart tant que
+          le devis n'est pas présenté à la validation. Le détail vient du
+          backend (source unique de la formule), d'où une ligne traduite qui
+          annonce la règle et la raison chiffrée en dessous. */}
+      {devis.avertissement_marge && (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          <Typography variant="body2" sx={{ fontWeight: 700 }}>
+            {t("devisDetail.alerteMargeHorsBande")}
+          </Typography>
+          <Typography variant="body2">{devis.avertissement_marge}</Typography>
+        </Alert>
+      )}
+
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, md: 6 }}>
           <Card variant="outlined" sx={{ borderRadius: 2, height: "100%" }}>
@@ -462,6 +495,35 @@ export default function DevisDetailPage() {
               <LigneInfo libelle={t("devisDetail.organisme")} valeur={commande?.organisme_nom || VALEUR_VIDE} />
               <LigneInfo libelle={t("devisDetail.prixRevient")} valeur={formaterMontant(devis.prix_revient)} />
               <LigneInfo libelle={t("devisDetail.prixVente")} valeur={formaterMontant(devis.prix_vente)} />
+              {/* Module 4 (décision Q4) : valeurs ramenées à l'exemplaire, en
+                  lecture seule et purement indicatives — le serveur ne les
+                  calcule que si la quantité est connue, sinon le champ reste
+                  absent et rien n'est affiché. */}
+              {devis.prix_revient_par_exemplaire != null && (
+                <LigneInfo
+                  libelle={t("devisDetail.prixRevientExemplaire")}
+                  valeur={formaterMontant(devis.prix_revient_par_exemplaire)}
+                />
+              )}
+              {devis.prix_vente_par_exemplaire != null && (
+                <LigneInfo
+                  libelle={t("devisDetail.prixVenteExemplaire")}
+                  valeur={formaterMontant(devis.prix_vente_par_exemplaire)}
+                />
+              )}
+              {devis.prix_vente_min_par_exemplaire != null && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                  {decrirePlagePrix({
+                    t,
+                    min: devis.prix_vente_min_par_exemplaire,
+                    max: devis.prix_vente_max_par_exemplaire,
+                    clePlage: "devisDetail.plagePrixExemplaire",
+                    cleMinSeul: "devisDetail.plagePrixMinSeul",
+                    cleMaxSeul: "devisDetail.plagePrixMaxSeul",
+                    formater: formaterMontant,
+                  }) || t("devisDetail.aidePrixExemplaire")}
+                </Typography>
+              )}
               <LigneInfo
                 libelle={t("devisDetail.dureeProduction")}
                 valeur={devis.duree_production != null ? `${devis.duree_production} ${t("devisDetail.jours")}` : VALEUR_VIDE}
@@ -779,7 +841,17 @@ export default function DevisDetailPage() {
                 onChange={(e) => setFormulaireDevis((f) => ({ ...f, prix_vente: e.target.value }))}
                 fullWidth
                 inputProps={{ min: 0, step: "0.01" }}
-                helperText={t("devisDetail.aidePrixVente")}
+                helperText={
+                  decrirePlagePrix({
+                    t,
+                    min: devis?.prix_vente_min,
+                    max: devis?.prix_vente_max,
+                    clePlage: "devisDetail.plagePrixAutorisee",
+                    cleMinSeul: "devisDetail.plagePrixMinSeul",
+                    cleMaxSeul: "devisDetail.plagePrixMaxSeul",
+                    formater: formaterMontant,
+                  }) || t("devisDetail.aidePrixVente")
+                }
               />
               <TextField
                 type="number"

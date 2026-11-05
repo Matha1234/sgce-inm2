@@ -3,8 +3,10 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models, transaction
-from django.db.models import F
+from django.db.models import F, Q, Sum
 from django.utils import timezone
+
+from apps.catalogue import calculs
 
 
 class SequenceCounter(models.Model):
@@ -71,9 +73,114 @@ class OrganismeClient(models.Model):
         db_table = "organismes_clients"
         verbose_name = "Organisme client"
         verbose_name_plural = "Organismes clients"
+        constraints = [
+            # Unicité du NIF/STAT quand il est renseigné (Module 10, §3.3) :
+            # reprise en base de la règle déjà appliquée par le serializer
+            # (dédoublonnage applicatif existant, couvert par tests). Sur
+            # Oracle, une valeur vide « » est stockée NULL et n'entre pas
+            # dans l'index unique : plusieurs organismes sans NIF restent
+            # autorisés, conformément au dictionnaire du mémoire
+            # (« nif_stat : AN 30, facultatif »). Les valeurs sont
+            # normalisées avant enregistrement (services.normaliser_nif_stat),
+            # donc la contrainte porte sur la même forme que la comparaison
+            # applicative.
+            models.UniqueConstraint(
+                fields=["nif_stat"],
+                name="uniq_organismes_nif_stat",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.nom} ({self.get_type_display()})"
+
+
+class Client(models.Model):
+    """Client rattache a un organisme client (Module 12, objectif
+    fonctionnel : deux niveaux distincts — l'organisme et le client qui lui
+    appartient).
+
+    L'entite historique `OrganismeClient` reste le niveau « organisme »
+    (l'institution qui passe commande, RG1) ; `Client` est le niveau
+    subordonne (service, direction ou personne physique agissant pour le
+    compte de cet organisme). Le champ `contact_principal` d'`OrganismeClient`
+    ne suffisait pas : il n'est qu'un nom libre, sans identifiant propre ni
+    historique de commandes. Un client porte donc ses propres coordonnees et
+    son propre identifiant fiscal/statistique, eventuellement different de
+    celui de son organisme.
+
+    Aucune donnee historique n'est migree automatiquement vers cette table :
+    les anciennes commandes restent rattachees a leur seul organisme
+    (`Commande.client` = NULL), et aucun rapprochement n'est tente sur la
+    seule ressemblance de nom (spec §9).
+    """
+
+    organisme = models.ForeignKey(
+        OrganismeClient,
+        on_delete=models.PROTECT,
+        related_name="clients",
+        help_text="Organisme auquel ce client appartient. PROTECT : on ne "
+        "supprime pas un organisme encore porteur de clients.",
+    )
+    nom = models.CharField(
+        max_length=100,
+        help_text="Nom ou raison sociale du client (obligatoire).",
+    )
+    nif_stat = models.CharField(
+        max_length=30, blank=True,
+        help_text="Numéro d'identification fiscale / statistique propre au client.",
+    )
+    adresse = models.CharField(max_length=255, blank=True)
+    telephone = models.CharField(max_length=30, blank=True)
+    email = models.EmailField(blank=True)
+    contact_responsable = models.CharField(
+        max_length=100, blank=True,
+        help_text="Personne responsable ou point de contact chez ce client.",
+    )
+    date_creation = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "clients"
+        verbose_name = "Client"
+        verbose_name_plural = "Clients"
+        ordering = ["nom"]
+        constraints = [
+            # Unicite du NIF/STAT *a l'interieur d'un meme organisme* (spec
+            # §6 : « si la regle d'unicite depend de l'organisme... examinez
+            # les regles metier avant d'ajouter une contrainte »). On ne pose
+            # PAS d'unicite globale : rien n'etablit qu'un NIF ne peut pas
+            # etre partage entre deux organismes distincts.
+            #
+            # La condition (~Q(nif_stat="")) exclut les NIF vides : plusieurs
+            # clients sans NIF doivent pouvoir coexister dans un meme
+            # organisme. Sans elle, la cle composite (organisme, nif_stat)
+            # serait appliquee par Oracle meme quand nif_stat est NULL (car
+            # organisme_id est NOT NULL) : un seul client sans NIF serait
+            # admis par organisme, et le deuxieme déclencherait ORA-00001
+            # (verifie en test). Ce comportement Oracle invalide une cle
+            # unique composite simple ici.
+            #
+            # Portee reelle de la contrainte : sur Oracle, un index partiel
+            # n'est pas supporte, donc Django n'emets AUCUN SQL pour cette
+            # contrainte conditionnelle (sqlmigrate 0017 : « no-op »). Elle
+            # reste posee pour lintention declarative et pour les backends
+            # qui supportent les index partiels (dev/CI sur SQLite ou
+            # Postgres : la regle y est alors enforcee en base). Sur Oracle,
+            # l'unicite du NIF dans un organisme est donc garantie par la
+            # couche applicative : le serializer ClientSerializer appelle
+            # trouver_conflit_client_nif_stat (scope organisme, meme
+            # normalisation normaliser_nif_stat que le Module 10) et refuse
+            # en 400 ; c'est le backend qui valide, jamais le seul frontend
+            # (spec §8). Le filet IntegrityError du serializer reste en
+            # place pour les backends ou la contrainte est active en base.
+            models.UniqueConstraint(
+                fields=["organisme", "nif_stat"],
+                condition=~Q(nif_stat=""),
+                name="uniq_client_nif_par_organisme",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.nom} ({self.organisme.nom})"
 
 
 class Commande(models.Model):
@@ -140,6 +247,16 @@ class Commande(models.Model):
 
     organisme = models.ForeignKey(
         OrganismeClient, on_delete=models.PROTECT, related_name="commandes"
+    )
+    # Module 12 : niveau « client » optionnel, rattache a l'organisme de la
+    # commande. Le champ `organisme` reste obligatoire et inchangé (contrat
+    # des API des Modules 5 a 11 preserve) : une commande peut exister sans
+    # client precise (donnees historiques), et le backend verifie cote serializer
+    # que `client.organisme == organisme` quand un client est fourni.
+    client = models.ForeignKey(
+        Client, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="commandes",
+        help_text="Client nommement designe au sein de l'organisme (optionnel).",
     )
     cree_par = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
@@ -264,6 +381,138 @@ class Devis(models.Model):
         self.recalculer_prix_revient()
         self.save(update_fields=["prix_revient"])
 
+    def bornes_prix_vente(self):
+        """
+        Bornes [min, max] du prix de vente imposees par la fourchette de marge
+        du produit catalogue (RG36), dans la MEME convention que le module
+        Controle : la marge est calculee SUR LE PRIX DE VENTE,
+        marge% = (PV - PR) / PV * 100, d'ou PV = PR / (1 - marge/100).
+
+        La formule vit dans apps.catalogue.calculs.bornes_prix_vente(), source
+        unique partagee avec l'estimation prealable du catalogue (module 4, C4) :
+        la plage annoncee avant creation ne peut plus diverger de celle appliquee
+        au devis.
+
+        Retourne (None, None) si le devis n'est pas rattache au catalogue ou
+        si le prix de revient est nul/absent (aucune borne exploitable).
+        """
+        produit = self.produit_catalogue
+        if produit is None:
+            return None, None
+        return calculs.bornes_prix_vente(self.prix_revient, produit.marge_min, produit.marge_max)
+
+    def prix_revient_par_exemplaire(self):
+        """Prix de revient ramene a l'exemplaire (module 4, decision Q4) - lecture seule."""
+        return calculs.prix_par_exemplaire(self.prix_revient, self.commande.quantite)
+
+    def bornes_prix_vente_par_exemplaire(self):
+        """
+        Bornes de prix de vente ramenees a l'exemplaire (module 4, decision Q4).
+
+        Indicatif : la regle RG36 porte sur le prix de vente du LOT. Les bornes
+        unitaires sont coupees dans le sens conservateur (min vers le bas, max
+        vers le haut) pour rester dans la plage du lot.
+        """
+        quantite = self.commande.quantite
+        borne_min, borne_max = self.bornes_prix_vente()
+        return (
+            calculs.prix_par_exemplaire(borne_min, quantite),
+            calculs.prix_par_exemplaire(borne_max, quantite),
+        )
+
+    def erreur_prix_vente_hors_marge(self, prix_vente):
+        """
+        Retourne un message d'erreur explicite si `prix_vente` sort de la
+        bande de marge du produit catalogue (RG36), sinon ``None``. Un
+        `prix_vente` null ou un devis sans bande exploitable (hors catalogue,
+        prix de revient nul) n'est jamais rejete ici.
+        """
+        if prix_vente is None:
+            return None
+        borne_min, borne_max = self.bornes_prix_vente()
+        prix_vente = Decimal(str(prix_vente))
+        if borne_min is not None and prix_vente < borne_min:
+            return (
+                f"Le prix de vente {prix_vente} est inferieur au minimum autorise "
+                f"{borne_min} (marge minimale {self.produit_catalogue.marge_min}% "
+                f"sur le prix de vente - RG36)."
+            )
+        if borne_max is not None and prix_vente > borne_max:
+            return (
+                f"Le prix de vente {prix_vente} est superieur au maximum autorise "
+                f"{borne_max} (marge maximale {self.produit_catalogue.marge_max}% "
+                f"sur le prix de vente - RG36)."
+            )
+        return None
+
+    def modifications_catalogue_depuis_etablissement(self):
+        """
+        Nombre de revisions du catalogue intervenues apres l'etablissement du
+        devis, sur les valeurs qui ont servi a son chiffrage (module 3).
+
+        Decision métier confirmée (Phase B, module 3) : le devis n'est JAMAIS
+        recalcule automatiquement quand un cout du catalogue change, afin que
+        les montants engages restent ceux qui ont servi au chiffrage (RG16 pour
+        le devis valide, et meme principe pour le brouillon). Le brouillon doit
+        en revanche le savoir : l'indicateur signale que les valeurs de
+        reference ont bouge depuis, et l'Agent SDO ajuste une ligne s'il veut
+        reactualiser le previsionnel.
+
+        Sont comptees : les modifications du cout unitaire des articles cites
+        par les lignes matiere du devis, du cout horaire des postes cites par
+        ses lignes operation, et de la fourchette de marge du produit instance
+        (RG36, qui deplace la bande de prix de vente autorisee).
+
+        Retourne None si le devis n'est pas rattache au catalogue. Cette
+        methode ne cree aucune donnee historique : un devis etabli avant
+        l'installation du module 3 compte simplement 0 modification.
+        """
+        produit = self.produit_catalogue
+        if produit is None or self.date_devis is None:
+            return None
+
+        from apps.catalogue.models import ModificationValeurCatalogue
+
+        cibles = (
+            models.Q(
+                cible=ModificationValeurCatalogue.Cible.PRODUIT_MARGE_MIN,
+                cible_id=produit.id,
+            )
+            | models.Q(
+                cible=ModificationValeurCatalogue.Cible.PRODUIT_MARGE_MAX,
+                cible_id=produit.id,
+            )
+        )
+        article_ids = list(
+            LigneMatiereDevis.objects.filter(ligne_devis__devis=self).values_list(
+                "article_id", flat=True
+            )
+        )
+        if article_ids:
+            cibles |= models.Q(
+                cible=ModificationValeurCatalogue.Cible.ARTICLE_COUT_UNITAIRE,
+                cible_id__in=article_ids,
+            )
+        poste_ids = list(
+            LigneOperationDevis.objects.filter(ligne_devis__devis=self).values_list(
+                "poste_id", flat=True
+            )
+        )
+        if poste_ids:
+            cibles |= models.Q(
+                cible=ModificationValeurCatalogue.Cible.POSTE_COUT_HORAIRE,
+                cible_id__in=poste_ids,
+            )
+
+        nombre = ModificationValeurCatalogue.objects.filter(
+            cibles, date_modification__gt=self.date_devis
+        ).count()
+        return {
+            "a_reviser": nombre > 0,
+            "nombre_modifications": nombre,
+            "date_etablissement": self.date_devis,
+        }
+
     def generer_lignes_devis(self, remarques_par_composant=None):
         """
         RG27 + RG28 (mise à jour STI) : génère les LigneDevis du devis à
@@ -356,6 +605,12 @@ class Devis(models.Model):
         pas proportionnelle a la quantite commandee. Charges VARIABLES :
         multipliees par la quantite commandee.
 
+        L'arithmetique est celle de apps.catalogue.calculs, c'est-a-dire
+        exactement celle du moteur du catalogue (module 4, C4) : les montants
+        generes ici sont centime par centime ceux que Produit.calculer_prix_revient()
+        a annonces, d'ou les invariants verifies « tete de ligne = somme de son
+        detail RG39 » et « prix de revient du devis = somme des tetes ».
+
         Methode separee de `generer_lignes_devis` pour que la commande de
         reparation des devis historiques (`reparer_devis_historiques`) recopie
         exactement la meme arithmetique : un devis valide ne peut plus etre
@@ -369,18 +624,24 @@ class Devis(models.Model):
 
         lignes_matiere = []
         for ligne_matiere in composant.lignes_matiere_premiere.select_related("article").all():
-            if ligne_matiere.type_charge == ligne_matiere.TypeCharge.FIXE:
-                quantite_estimee = ligne_matiere.quantite_unitaire
-            else:
-                quantite_estimee = ligne_matiere.quantite_unitaire * quantite
-            cout_estime = quantite_estimee * (ligne_matiere.article.cout_unitaire or 0)
+            fixe = ligne_matiere.type_charge == ligne_matiere.TypeCharge.FIXE
+            quantite_estimee = calculs.quantite_matiere_de_ligne(
+                ligne_matiere.quantite_unitaire, quantite, fixe
+            )
             lignes_matiere.append(
                 LigneMatiereDevis(
                     ligne_devis=ligne_devis,
                     article=ligne_matiere.article,
                     quantite_estimee=quantite_estimee,
-                    unite=getattr(ligne_matiere, "unite", "") or "",
-                    cout_estime=cout_estime,
+                    # Module 4 (C9) : l'unite de mesure du snapshot est celle de
+                    # l'article. La nomenclature catalogue ne porte pas de champ
+                    # `unite` (pourtant present dans le dictionnaire des donnees),
+                    # et l'ancien getattr() de secours laissait systematiquement
+                    # l'unite vide dans le detail RG39 du devis.
+                    unite=ligne_matiere.article.unite or "",
+                    cout_estime=calculs.cout_matiere_de_ligne(
+                        quantite_estimee, ligne_matiere.article.cout_unitaire
+                    ),
                 )
             )
 
@@ -388,19 +649,19 @@ class Devis(models.Model):
         for rang, ligne_operation in enumerate(
             composant.lignes_operation.select_related("poste").all(), start=1
         ):
-            if ligne_operation.type_charge == ligne_operation.TypeCharge.FIXE:
-                temps_estime = ligne_operation.temps_unitaire
-            else:
-                temps_estime = ligne_operation.temps_unitaire * quantite
-            cout_horaire = ligne_operation.poste.cout_horaire or 0
-            cout_estime = (temps_estime / 60) * cout_horaire
+            fixe = ligne_operation.type_charge == ligne_operation.TypeCharge.FIXE
+            temps_estime = calculs.temps_operation_de_ligne(
+                ligne_operation.temps_unitaire, quantite, fixe
+            )
             lignes_operation.append(
                 LigneOperationDevis(
                     ligne_devis=ligne_devis,
                     poste=ligne_operation.poste,
                     ordre_execution=rang,
                     temps_estime=temps_estime,
-                    cout_estime=cout_estime,
+                    cout_estime=calculs.cout_operation_de_ligne(
+                        temps_estime, ligne_operation.poste.cout_horaire
+                    ),
                 )
             )
 
@@ -818,6 +1079,15 @@ class ExecutionOperation(models.Model):
     RG38 : chaque operation transite par un statut explicite (PLANIFIEE,
     EN_COURS, EXECUTEE), symetrique de la sortie de stock pour les
     matieres.
+
+    Module 7 : l'execution est rattachee a l'etape de production reellement
+    executee (lien ExecutionOperation -> EtapeProduction, ancien point B6),
+    porte l'operateur ou l'equipe responsable, le debut et la fin, les
+    quantites produites et rejetees, un commentaire, un incident eventuel et
+    la validation du Chef d'atelier. Le temps machine reel (temps_reel, RG35,
+    declare par l'operateur) reste DISTINCT de la duree ecoulee (date_fin -
+    date_debut) : une machine peut etre arretee pendant l'execution, les deux
+    valeurs ne doivent pas etre confondues.
     """
 
     class Statut(models.TextChoices):
@@ -828,6 +1098,13 @@ class ExecutionOperation(models.Model):
     dossier = models.ForeignKey(
         DossierFabrication, on_delete=models.CASCADE,
         related_name="executions_operation",
+    )
+    etape = models.ForeignKey(
+        EtapeProduction, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="executions",
+        help_text=("Etape de production reellement executee (module 7). "
+                   "Nullaire : les executions saisies avant le module 7 restent "
+                   "valides sans etape rattachee."),
     )
     ligne_operation_devis = models.ForeignKey(
         LigneOperationDevis, on_delete=models.PROTECT,
@@ -844,6 +1121,36 @@ class ExecutionOperation(models.Model):
     utilisateur = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
         null=True, blank=True, related_name="executions_saisies",
+        help_text="Auteur de la saisie (trace d'origine, jamais reecrite).",
+    )
+    operateur = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="executions_effectuees",
+        help_text="Operateur ayant reellement execute l'operation (module 7).",
+    )
+    equipe = models.CharField(
+        max_length=100, blank=True,
+        help_text="Equipe responsable, a defaut d'operateur individuel (module 7).",
+    )
+    date_debut = models.DateTimeField(
+        null=True, blank=True, help_text="Date et heure de debut d'execution (module 7)."
+    )
+    date_fin = models.DateTimeField(
+        null=True, blank=True, help_text="Date et heure de fin d'execution (module 7)."
+    )
+    quantite_produite = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Quantite reellement produite lors de cette execution (module 7).",
+    )
+    quantite_rejetee = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Quantite rejetee ou mise au rebut (ne peut exceder la quantite produite).",
+    )
+    commentaire = models.TextField(blank=True, help_text="Observations sur l'execution (module 7).")
+    incident = models.TextField(
+        blank=True, help_text="Incident eventuel survenu pendant l'execution (module 7)."
     )
     temps_reel = models.DecimalField(
         max_digits=8, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))],
@@ -853,6 +1160,19 @@ class ExecutionOperation(models.Model):
         max_length=15, choices=Statut.choices, default=Statut.PLANIFIEE,
         help_text="Statut d'execution de l'operation (RG38).",
     )
+    valide_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="executions_validees",
+        help_text="Chef d'atelier (ou Admin) ayant valide l'execution (module 7, section E).",
+    )
+    date_validation = models.DateTimeField(null=True, blank=True)
+    modifie_par = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="executions_modifiees",
+        help_text="Dernier correcteur ; la saisie d'origine (utilisateur, date_saisie) "
+                  "reste inchangee (module 7, section F).",
+    )
+    date_modification = models.DateTimeField(null=True, blank=True)
     date_saisie = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -863,6 +1183,53 @@ class ExecutionOperation(models.Model):
 
     def __str__(self):
         return f"Exécution op. #{self.id} — dossier {self.dossier.numero_dossier}"
+
+    def save(self, *args, **kwargs):
+        """
+        Convention reprise d'EtapeProduction (RG7) : les dates de l'execution
+        suivent le statut, sans jamais inventer de fausse plage :
+          - EN_COURS : date_debut = maintenant si vide ; date_fin reinitialisee
+            (une execution relancee n'est plus terminee) ;
+          - EXECUTEE : date_debut completee si vide, puis date_fin = maintenant
+            si vide ou anterieure au debut (garantie de coherence) ;
+          - PLANIFIEE : les deux dates sont reinitialisees (execution remises
+            a zero, convention identique a l'etape A_FAIRE).
+
+        Tracabilite (module 7, section F) : modifier une execution existante
+        horodate sa derniere correction ; l'auteur de la modification est
+        pose par la vue (modifie_par), jamais par le client. La saisie
+        d'origine (utilisateur, date_saisie) n'est jamais reecrite.
+        """
+        maintenant = timezone.now()
+
+        if self.statut == self.Statut.EN_COURS:
+            if not self.date_debut:
+                self.date_debut = maintenant
+            self.date_fin = None
+        elif self.statut == self.Statut.EXECUTEE:
+            if not self.date_debut:
+                self.date_debut = maintenant
+            if not self.date_fin or self.date_fin < self.date_debut:
+                self.date_fin = maintenant
+        elif self.statut == self.Statut.PLANIFIEE:
+            self.date_debut = None
+            self.date_fin = None
+
+        if self.pk and ExecutionOperation.objects.filter(pk=self.pk).exists():
+            self.date_modification = maintenant
+
+        super().save(*args, **kwargs)
+
+    @property
+    def duree_ecoulee_minutes(self):
+        """
+        Duree reelle ecoulee entre debut et fin, en minutes (module 7, D) :
+        distincte de temps_reel (temps machine declare), machine arretee
+        comprise. None tant que l'execution n'est pas bornee.
+        """
+        if not self.date_debut or not self.date_fin:
+            return None
+        return (self.date_fin - self.date_debut).total_seconds() / 60.0
 
 
 class Article(models.Model):
@@ -972,12 +1339,64 @@ class MouvementStock(models.Model):
         db_table = "mouvements_stock"
         ordering = ["-date_mouvement"]
 
+    # Module 5 (decision 4.2) : ces mouvements s'imputent sur le solde reserve
+    # par un dossier de fabrication precis. Sans dossier, la quantite n'est
+    # attribuee a personne : elle ne peut plus etre consommee ni liberee, et le
+    # blocage de capacite devient invisible. L'ENTREE (apport du magasin) n'est
+    # pas affectee : aucune regle existante ni aucune specification ne
+    # l'assortit d'un dossier.
+    TYPES_EXIGEANT_UN_DOSSIER = (
+        TypeMouvement.RESERVATION,
+        TypeMouvement.SORTIE,
+        TypeMouvement.LIBERATION,
+    )
+
+    @classmethod
+    def quantite_couverte_par_dossier(cls, article_id, dossier_id):
+        """
+        Quantite de la reservation d'un article encore imputable a UN dossier.
+
+        Module 5 (decisions 4.1 et 4.5) : couverte = reservations du dossier
+        - sorties du dossier - liberations du dossier.
+
+        Unique source de ce calcul (modele et services) : le calcul precedent,
+        fait dans la branche SORTIE de save(), ignorait les LIBERATION. Un
+        dossier dont la reservation avait ete rendue au magasin (annulation de
+        commande) restait donc « couvert » : la sortie suivante retranchait une
+        deuxieme fois la meme reservation de Article.quantite_reservee, qui
+        partait en negatif (mise a jour par F() : aucun validator applique),
+        gonflait le disponible et laissait un dossier consommer la reservation
+        d'un autre.
+
+        Retourne au minimum Decimal("0") : un journal de dossier desequilibre
+        (donnees historiques sans dossier) ne doit jamais transformer ce solde
+        en droit de puiser ailleurs.
+        """
+        soldes = cls.objects.filter(article_id=article_id, dossier_id=dossier_id).aggregate(
+            reserve=Sum("quantite", filter=Q(type_mouvement=cls.TypeMouvement.RESERVATION)),
+            sorti=Sum("quantite", filter=Q(type_mouvement=cls.TypeMouvement.SORTIE)),
+            libere=Sum("quantite", filter=Q(type_mouvement=cls.TypeMouvement.LIBERATION)),
+        )
+        couverte = (
+            (soldes["reserve"] or Decimal("0"))
+            - (soldes["sorti"] or Decimal("0"))
+            - (soldes["libere"] or Decimal("0"))
+        )
+        return max(couverte, Decimal("0"))
+
     def __str__(self):
         return f"{self.get_type_mouvement_display()} {self.quantite} {self.article.unite} - {self.article.designation}"
 
     def clean(self):
         if self.quantite is None or self.quantite <= 0:
             raise ValidationError({"quantite": "La quantité du mouvement doit être strictement positive."})
+        if self.type_mouvement in self.TYPES_EXIGEANT_UN_DOSSIER and not self.dossier_id:
+            raise ValidationError({
+                "dossier": (
+                    "Une réservation, une sortie ou une libération doit être "
+                    "rattachée à un dossier de fabrication."
+                )
+            })
 
     def save(self, *args, **kwargs):
         est_nouveau = self._state.adding
@@ -1002,42 +1421,51 @@ class MouvementStock(models.Model):
                 )
 
             elif self.type_mouvement == self.TypeMouvement.SORTIE:
-                # Une sortie physique consomme d'abord une réservation du
-                # dossier si elle existe, puis diminue le stock physique.
-                from django.db.models import Sum
-
-                reserve_dossier = (
-                    MouvementStock.objects.filter(
-                        article_id=article.pk,
-                        dossier_id=self.dossier_id,
-                        type_mouvement=self.TypeMouvement.RESERVATION,
-                    ).aggregate(total=Sum("quantite"))["total"] or Decimal("0")
-                )
-                sorties_dossier = (
-                    MouvementStock.objects.filter(
-                        article_id=article.pk,
-                        dossier_id=self.dossier_id,
-                        type_mouvement=self.TypeMouvement.SORTIE,
-                    ).aggregate(total=Sum("quantite"))["total"] or Decimal("0")
-                )
-                reservation_restante = max(reserve_dossier - sorties_dossier, Decimal("0"))
-                disponible = article.quantite_stock - article.quantite_reservee
-                quantite_couverte_par_reservation = min(self.quantite, reservation_restante)
-                quantite_hors_reservation = self.quantite - quantite_couverte_par_reservation
-
-                # Expose au signal de notification (RG18) : une sortie couverte
-                # par la reservation du dossier ne reduit PAS le stock disponible.
-                # Sans cette information, le signal calculait une baisse fictive.
-                self._quantite_hors_reservation = quantite_hors_reservation
-
-                if quantite_hors_reservation > disponible:
+                # Module 5 (decision 4.4, constat S1) : une sortie se paie sur la
+                # reserve PROPRE du dossier. La quantite couverte vient de
+                # l'helper unique, qui retire deja les LIBERATION du dossier ;
+                # l'ancien calcul faisait « reserve - sorties » et ignorait donc
+                # les liberations : un dossier dont la reserve avait ete rendue
+                # au magasin restait « couvert », la sortie retranchait une
+                # seconde fois la meme reserve et faisait passer
+                # Article.quantite_reservee en negatif (update par F() : aucun
+                # validator applique), gonflait le disponible et permettait de
+                # puiser sur la reserve d'un autre dossier.
+                couverte = self.quantite_couverte_par_dossier(article.pk, self.dossier_id)
+                if self.quantite > couverte:
                     raise ValidationError(
-                        "Quantité disponible insuffisante pour cette sortie (RG11)."
+                        "Sortie supérieure à la quantité réservée par ce dossier "
+                        f"({couverte} {article.unite} encore réservés pour "
+                        f"« {article.designation} ») : la réservation d'un autre "
+                        "dossier ne peut pas être utilisée (RG11/RG34)."
                     )
+                if self.quantite > article.quantite_reservee:
+                    # Garde de dernier recours : le solde d'un dossier ne doit
+                    # jamais dépasser le total réservé sur l'article. Un
+                    # déséquilibre du journal (mouvement historique sans dossier,
+                    # correction manuelle en base) doit refuser le mouvement au
+                    # lieu de rendre un compteur négatif.
+                    raise ValidationError(
+                        "Quantités réservées sur cet article insuffisantes pour cette sortie."
+                    )
+                if self.quantite > article.quantite_stock:
+                    # Le stock physique n'est pas diminue par une reservation :
+                    # ce controle protege un solde physique negatif (RG11), y
+                    # compris quand la couverture du dossier est correcte.
+                    raise ValidationError(
+                        "Quantité en stock insuffisante pour cette sortie (RG11)."
+                    )
+
+                # Expose au signal de notification (RG18) : sous cette regle,
+                # une sortie est entierement couverte par la reserve du dossier,
+                # elle n'entame donc plus le stock disponible (deja retranche a
+                # la reservation). Le signal du module de notifications reste
+                # inchange : aucune modification d'un autre module ici.
+                self._quantite_hors_reservation = Decimal("0")
 
                 Article.objects.filter(pk=article.pk).update(
                     quantite_stock=F("quantite_stock") - self.quantite,
-                    quantite_reservee=F("quantite_reservee") - quantite_couverte_par_reservation,
+                    quantite_reservee=F("quantite_reservee") - self.quantite,
                 )
 
             elif self.type_mouvement == self.TypeMouvement.ENTREE:
@@ -1046,10 +1474,24 @@ class MouvementStock(models.Model):
                 )
 
             elif self.type_mouvement == self.TypeMouvement.LIBERATION:
-                # Mouvement inverse d'une reservation : on rend du stock
-                # disponible sans toucher au stock physique. La quantite liberee
-                # ne peut jamais depasser ce qui est reellement reserve.
+                # Module 5 (decision 4.5, constat S2) : une liberation ne peut
+                # porter que sur le solde reserve PAR CE DOSSIER. L'ancien
+                # controle ne regardait que Article.quantite_reservee, tous
+                # dossiers confondus, et le serializer autorisait une liberation
+                # « sans dossier » : sur un article reserve a 40 + 40 par deux
+                # dossiers, on pouvait liberer 80 et debloquer la matiere d'un
+                # dossier qui ignorait tout de cette annulation.
+                couverte = self.quantite_couverte_par_dossier(article.pk, self.dossier_id)
+                if self.quantite > couverte:
+                    raise ValidationError(
+                        "Quantité à libérer supérieure au solde réservé par ce dossier "
+                        f"({couverte} {article.unite} encore réservés pour "
+                        f"« {article.designation} ») : la réservation d'un autre "
+                        "dossier ne peut pas être libérée."
+                    )
                 if self.quantite > article.quantite_reservee:
+                    # Deuxieme garde : le solde du dossier ne doit jamais exceder
+                    # le total reserve de l'article (journal desequilibre).
                     raise ValidationError(
                         "Quantité à libérer supérieure aux quantités réservées sur cet article."
                     )

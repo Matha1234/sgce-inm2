@@ -30,7 +30,11 @@ reservations. Elle partage les memes helpers que la generation normale, pour
 qu'un dossier repare soit strictement identique a un dossier bien genere.
 """
 
+# Comparaison de libelles (Module 11, §7) : bibliotheque standard uniquement,
+# aucune dependance nouvelle n'est justifiee pour signaler des noms proches.
 from decimal import ROUND_CEILING, Decimal
+from difflib import SequenceMatcher
+import unicodedata
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -316,41 +320,32 @@ def _liberer_reservations_dossier(dossier, commande, mention_auteur=""):
     - liberations deja enregistrees) : une sortie superieure a la reservation ne
     doit jamais faire liberer plus que ce qui etait reserve, et la quantite est
     de toute facon plafonnee au reserve reel de l'article.
+
+    Module 5 : ce calcul passe desormais par l'helper unique
+    MouvementStock.quantite_couverte_par_dossier, le meme que celui qu'utilisent
+    save() pour une sortie et pour une liberation manuelle. La version precedente
+    le replicait ici : des qu'un des deux evolutions, les chiffres arretaient de
+    correspondre (constats S1 et S2).
     """
-    soldes = (
+    article_ids = list(
         MouvementStock.objects.filter(dossier=dossier)
-        .values("article_id")
-        .annotate(
-            reserve=Sum(
-                "quantite",
-                filter=Q(type_mouvement=MouvementStock.TypeMouvement.RESERVATION),
-            ),
-            sorti=Sum(
-                "quantite",
-                filter=Q(type_mouvement=MouvementStock.TypeMouvement.SORTIE),
-            ),
-            libere=Sum(
-                "quantite",
-                filter=Q(type_mouvement=MouvementStock.TypeMouvement.LIBERATION),
-            ),
-        )
+        .order_by()
+        .values_list("article_id", flat=True)
+        .distinct()
     )
 
-    for solde in soldes:
-        reserve = solde["reserve"] or Decimal("0")
-        sorti = solde["sorti"] or Decimal("0")
-        libere = solde["libere"] or Decimal("0")
-        en_reserve = reserve - sorti - libere
+    for article_id in article_ids:
+        en_reserve = MouvementStock.quantite_couverte_par_dossier(article_id, dossier.pk)
         if en_reserve <= 0:
             continue
 
-        article = Article.objects.get(pk=solde["article_id"])
+        article = Article.objects.get(pk=article_id)
         quantite_a_liberer = min(en_reserve, article.quantite_reservee)
         if quantite_a_liberer <= 0:
             continue
 
         MouvementStock.objects.create(
-            article_id=solde["article_id"],
+            article_id=article_id,
             dossier=dossier,
             type_mouvement=MouvementStock.TypeMouvement.LIBERATION,
             quantite=quantite_a_liberer,
@@ -402,3 +397,235 @@ def annuler_commande(commande, par=None):
     commande.statut = Commande.Statut.ANNULEE
     commande.save(update_fields=["statut"])
     return commande
+
+
+# ------------------------------------------------------------------
+# Referentiel clients (Module 10) : normalisation des identifiants
+# ------------------------------------------------------------------
+
+def normaliser_nif_stat(valeur):
+    """Normalisation unique et centralisee du NIF/STAT (Module 10, §3.1).
+
+    Regles volontairement minimales, deduites du code existant et du
+    dictionnaire des donnees du memoire (nif_stat : « AN 30, facultatif »,
+    aucun format officiel n'est documente) :
+
+      - suppression des espaces de bordure ;
+      - espaces internes reduits a un seul ;
+      - mise en majuscules (l'identification fiscale ne depend pas de la casse) ;
+      - None / chaine composee uniquement d'espaces -> chaine vide.
+
+    Les separateurs (tirets, points) ne sont PAS supprimes : aucune regle de
+    format n'etablit qu'ils sont interchangeables, et modifier autrement un
+    identifiant officiel est interdit. Cette incertitude est signalee au
+    rapport (choix conservateur, pas une regle inventee).
+
+    La fonction est idempotente : normaliser(normaliser(x)) == normaliser(x).
+    """
+    if valeur is None:
+        return ""
+    return " ".join(str(valeur).split()).upper()
+
+
+def correspondances_nif_stat(valeur_brute):
+    """Retourne la liste des organismes dont le NIF/STAT correspond a la
+    valeur passee, apres normalisation des deux cotes (§3.2 : recherche a
+    partir des identifiants renseignes, y compris sur les enregistrements
+    legacy stockes avant la normalisation).
+
+    Retourne des dicts legers (id, nom, nif_stat) : de quoi proposer la
+    selection du client existant sans exposer plus de donnees que necessaire.
+    Une valeur vide ne correspond a rien : le champ est facultatif et les
+    vides ne sont pas des identifiants.
+    """
+    from .models import OrganismeClient  # import local : évite tout cycle
+
+    normalise = normaliser_nif_stat(valeur_brute)
+    if not normalise:
+        return []
+
+    queryset = OrganismeClient.objects.exclude(nif_stat="").only(
+        "id", "nom", "nif_stat"
+    )
+    # Cas frequent : la valeur en base est deja normalisee -> requete exacte.
+    exactes = list(queryset.filter(nif_stat=normalise))
+    if exactes:
+        return [
+            {"id": o.id, "nom": o.nom, "nif_stat": o.nif_stat} for o in exactes
+        ]
+    # Cas legacy : valeur stockee non normalisee -> comparaison apres
+    # normalisation en Python (table petite ; l'unicite globale reste assuree
+    # par la contrainte de base, voir models).
+    return [
+        {"id": o.id, "nom": o.nom, "nif_stat": o.nif_stat}
+        for o in queryset
+        if normaliser_nif_stat(o.nif_stat) == normalise
+    ]
+
+
+def trouver_conflit_nif_stat(nif_stat_normalise, exclure_pk=None):
+    """Retourne l'organisme existant dont le NIF/STAT normalise entre en
+    conflit avec la valeur deja normalisee passee en parametre, ou None.
+
+    Detecte aussi les enregistrements posterieurs a la normalisation (valeurs
+    legacy saisies en minuscules ou avec espaces multiples). L'appelant doit
+    passer une valeur DEJA normalisee (via normaliser_nif_stat).
+    """
+    for correspondance in correspondances_nif_stat(nif_stat_normalise):
+        if exclure_pk is not None and correspondance["id"] == exclure_pk:
+            continue
+        return correspondance
+    return None
+
+
+def normaliser_nom(valeur):
+    """Forme de comparaison d'un nom d'organisme (Module 11, §7).
+
+    Uniquement ce qui ne change pas l'identite d'un libelle : mise en
+    minuscules, separateurs reduits a un espace, accents retires
+    (« Ministère » et « Ministere » designent le meme organisme) et
+    ponctuation de signes ignoree. Les mots eux-memes ne sont ni coupes ni
+    fusionnes : aucune regle de typographie officielle n'est documentee.
+    """
+    if valeur is None:
+        return ""
+    sans_accents = "".join(
+        c for c in unicodedata.normalize("NFKD", str(valeur)) if not unicodedata.combining(c)
+    )
+    sans_ponctuation = " ".join(
+        mot.strip("'.,-:/()[]&").lower() for mot in sans_accents.split()
+    )
+    return " ".join(sans_ponctuation.split())
+
+
+def organismes_noms_similaires(valeur_brute, limite=5, seuil=0.72, exclure_pk=None):
+    """Organismes dont le NOM ressemble a la valeur passee (§7 Module 11).
+
+    But volontairement limite : « la similarite des noms doit seulement
+    declencher une proposition de verification, jamais une preuve d'identite ».
+    Le resultat n'empêche donc NI la creation NI l'enregistrement : il est
+    affiche a l'agent, qui garde seul la decision de reprendre un client
+    existant. Aucune fusion automatique n'est produite ici.
+
+    Deux signaux faibles suffissent pour proposer : mot commun (une recherche
+    par sous-chaine ne voit pas « Finances » si l'organisme saisi est « MEF »,
+    mais elle voit « Finances » dans « Ministere des Finances ») ou forte
+    ressemblance globale de la chaine. La table est petite (referentiel
+    clients) : le parcours Python reste moins couteux qu'un equivalent SQL
+    non indexable, et la regle de comparaison reste centralisee ici, comme
+    celle du NIF/STAT.
+    """
+    from .models import OrganismeClient  # import local : évite tout cycle
+
+    reference = normaliser_nom(valeur_brute)
+    if len(reference) < 3:
+        return []
+    mots_reference = set(reference.split())
+
+    resultats = []
+    for organisme in OrganismeClient.objects.only("id", "nom", "nif_stat", "type"):
+        if exclure_pk is not None and organisme.pk == exclure_pk:
+            continue
+        nom_normalise = normaliser_nom(organisme.nom)
+        if not nom_normalise:
+            continue
+        mots_organisme = set(nom_normalise.split())
+        partages = mots_reference & mots_organisme
+        similarite = SequenceMatcher(None, reference, nom_normalise).ratio()
+        if not partages and similarite < seuil:
+            continue
+        score = max(similarite, min(1.0, len(partages) / max(len(mots_reference), 1)))
+        resultats.append((
+            score,
+            {
+                "id": organisme.id,
+                "nom": organisme.nom,
+                "nif_stat": organisme.nif_stat,
+                "type": organisme.type,
+                "score": round(score, 2),
+            },
+        ))
+    resultats.sort(key=lambda item: (-item[0], item[1]["nom"]))
+    return [item[1] for item in resultats[:limite]]
+
+
+# ------------------------------------------------------------------
+# Referentiel clients (Module 12) : meme niveau de normalisation, mais
+# compare *a l'interieur d'un organisme*. On reutilise les fonctions du
+# Module 10 (normaliser_nif_stat, normaliser_nom, SequenceMatcher) : il n'y
+# a pas deux systemes de normalisation distincts (spec §6).
+# ------------------------------------------------------------------
+
+def correspondances_client_nif_stat(valeur_brute, organisme_pk):
+    """Clients du meme organisme dont le NIF/STAT correspond a la valeur
+    passee, normalisation des deux cotes (y compris donnees legacy). Une
+    valeur vide ne correspond a rien ; un organisme manquant ne correspond a
+    rien non plus."""
+    from .models import Client  # import local : evite tout cycle
+
+    normalise = normaliser_nif_stat(valeur_brute)
+    if not normalise or not organisme_pk:
+        return []
+
+    queryset = Client.objects.filter(organisme_id=organisme_pk).exclude(
+        nif_stat=""
+    ).only("id", "nom", "nif_stat", "organisme_id")
+    exactes = list(queryset.filter(nif_stat=normalise))
+    if exactes:
+        return [
+            {"id": c.id, "nom": c.nom, "nif_stat": c.nif_stat,
+             "organisme": c.organisme_id} for c in exactes
+        ]
+    return [
+        {"id": c.id, "nom": c.nom, "nif_stat": c.nif_stat, "organisme": c.organisme_id}
+        for c in queryset
+        if normaliser_nif_stat(c.nif_stat) == normalise
+    ]
+
+
+def trouver_conflit_client_nif_stat(nif_stat_normalise, organisme_pk, exclure_pk=None):
+    """Client du meme organisme portant deja ce NIF/STAT normalise, ou None.
+    L'appelant doit passer une valeur DEJA normalisee."""
+    for correspondance in correspondances_client_nif_stat(nif_stat_normalise, organisme_pk):
+        if exclure_pk is not None and correspondance["id"] == exclure_pk:
+            continue
+        return correspondance
+    return None
+
+
+def clients_noms_similaires(valeur_brute, organisme_pk, limite=5, seuil=0.72, exclure_pk=None):
+    """Clients d'UN meme organisme dont le nom ressemble a la valeur passee.
+    Purement indicatif (propositions, jamais refus ni fusion) : la regle de
+    comparaison est identique a celle des organismes, simplement restreinte a
+    l'organisme courant, pour ne pas melanger les homonymes d'organismes
+    differents (spec §6 : ressemblance de nom != preuve d'identite)."""
+    from .models import Client  # import local : evite tout cycle
+
+    reference = normaliser_nom(valeur_brute)
+    if len(reference) < 3 or not organisme_pk:
+        return []
+    mots_reference = set(reference.split())
+
+    resultats = []
+    queryset = Client.objects.filter(organisme_id=organisme_pk).only(
+        "id", "nom", "nif_stat", "organisme_id"
+    )
+    for client in queryset:
+        if exclure_pk is not None and client.pk == exclure_pk:
+            continue
+        nom_normalise = normaliser_nom(client.nom)
+        if not nom_normalise:
+            continue
+        mots_client = set(nom_normalise.split())
+        partages = mots_reference & mots_client
+        similarite = SequenceMatcher(None, reference, nom_normalise).ratio()
+        if not partages and similarite < seuil:
+            continue
+        score = max(similarite, min(1.0, len(partages) / max(len(mots_reference), 1)))
+        resultats.append((
+            score,
+            {"id": client.id, "nom": client.nom, "nif_stat": client.nif_stat,
+             "organisme": client.organisme_id, "score": round(score, 2)},
+        ))
+    resultats.sort(key=lambda item: (-item[0], item[1]["nom"]))
+    return [item[1] for item in resultats[:limite]]

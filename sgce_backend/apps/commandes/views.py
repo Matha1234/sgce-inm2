@@ -1,17 +1,28 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Count, Prefetch
+from django.db.models import Count, Prefetch, Q
 from django.db.models.deletion import ProtectedError
+from django.utils import timezone
 from rest_framework import generics, status
-from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
+from rest_framework.exceptions import (
+    NotFound,
+    PermissionDenied,
+    ValidationError as DRFValidationError,
+)
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.utilisateurs.permissions import IsAdmin, IsAgentSDO, IsChefAtelier, IsMagasinier
 
+# Historisation des prix et couts (module 3) : le journal appartient au module
+# catalogue, qui en a la responsabilite. L'article y est suivi parce que son
+# cout unitaire alimente le moteur de calcul du catalogue (RG27).
+from apps.catalogue.services import historiser, justification_de, relever_valeurs
+
 from .models import (
     Article,
     Atelier,
+    Client,
     Commande,
     Devis,
     DossierFabrication,
@@ -27,6 +38,7 @@ from .models import (
 from .serializers import (
     ArticleSerializer,
     AtelierSerializer,
+    ClientSerializer,
     CommandeSerializer,
     DevisSerializer,
     DossierFabricationSerializer,
@@ -38,6 +50,8 @@ from .serializers import (
     OptionDevisSerializer,
     OrganismeClientSerializer,
 )
+from .services import correspondances_nif_stat, organismes_noms_similaires
+from .services import clients_noms_similaires, correspondances_client_nif_stat
 
 
 # ------------------------------------------------------------------
@@ -93,14 +107,87 @@ def _queryset_devis():
 # ------------------------------------------------------------------
 
 class OrganismeClientListCreateView(generics.ListCreateAPIView):
-    """Liste et creation des organismes clients - reserve a l'Agent SDO / Admin."""
+    """Liste et creation des organismes clients - reserve a l'Agent SDO / Admin.
+
+    Filtres de recherche (Module 10, §3.2 et §6), purement additifs : sans
+    parametre le comportement est exactement celui d'avant.
+
+    - ?nif_stat=<valeur> : recherche par identifiant, normalisation des deux
+      cotes (trouve aussi les clients stocks avant la normalisation) ;
+    - ?recherche=<texte> : sous-chaine insensible a la casse sur nom,
+      NIF/STAT, telephone, email et contact principal.
+    """
 
     queryset = (
-        OrganismeClient.objects.annotate(nombre_commandes=Count("commandes"))
+        OrganismeClient.objects.annotate(
+            nombre_commandes=Count("commandes", distinct=True),
+            nombre_clients=Count("clients", distinct=True),
+        )
         .order_by("nom")
     )
     serializer_class = OrganismeClientSerializer
     permission_classes = [IsAgentSDO]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        params = self.request.query_params
+        nif_stat = (params.get("nif_stat") or "").strip()
+        if nif_stat:
+            ids = [c["id"] for c in correspondances_nif_stat(nif_stat)]
+            queryset = queryset.filter(pk__in=ids)
+        texte = (params.get("recherche") or "").strip()
+        if texte:
+            queryset = queryset.filter(
+                Q(nom__icontains=texte)
+                | Q(nif_stat__icontains=texte)
+                | Q(telephone__icontains=texte)
+                | Q(email__icontains=texte)
+                | Q(contact_principal__icontains=texte)
+            )
+        return queryset
+
+
+class OrganismeClientSimilarairesView(generics.ListAPIView):
+    """Suggestion de clients existants dont le NOM ressemble a la valeur
+    recherchee (Module 11, §7).
+
+    Purement indicative : cette route ne refuse jamais rien et ne remplace
+    pas la verification du NIF/STAT, qui reste portee par le serializer et la
+    contrainte de base. Une ressemblance de nom n'est pas une preuve
+    d'identite ; elle declenche une verification par l'agent.
+
+    ?nom=<valeur> : clients proposes, mieux scores en premier ;
+    sans parametre (ou parametre trop court) : liste vide.
+    """
+
+    serializer_class = OrganismeClientSerializer
+    permission_classes = [IsAgentSDO]
+    # Pagination neutralisee : reponse courte, la liste des propositions n'a
+    # pas a etre parcourue page par page par le formulaire.
+    pagination_class = None
+
+    def get_queryset(self):
+        ids = [item["id"] for item in self._similarites()]
+        return (
+            OrganismeClient.objects.filter(pk__in=ids)
+            .annotate(
+                nombre_commandes=Count("commandes", distinct=True),
+                nombre_clients=Count("clients", distinct=True),
+            )
+        )
+
+    def _similarites(self):
+        return organismes_noms_similaires(
+            self.request.query_params.get("nom") or "", limite=5
+        )
+
+    def list(self, request, *args, **kwargs):
+        """Reordonnee par score decroissant : la proposition la plus
+        plausible doit etre la premiere que voit l'agent."""
+        reponse = super().list(request, *args, **kwargs)
+        ordre = {item["id"]: index for index, item in enumerate(self._similarites())}
+        reponse.data.sort(key=lambda organisme: ordre.get(organisme["id"], len(ordre)))
+        return reponse
 
 
 class OrganismeClientDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -113,7 +200,10 @@ class OrganismeClientDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
 
     queryset = (
-        OrganismeClient.objects.annotate(nombre_commandes=Count("commandes"))
+        OrganismeClient.objects.annotate(
+            nombre_commandes=Count("commandes", distinct=True),
+            nombre_clients=Count("clients", distinct=True),
+        )
         .order_by("nom")
     )
     serializer_class = OrganismeClientSerializer
@@ -132,6 +222,130 @@ class OrganismeClientDetailView(generics.RetrieveUpdateDestroyAPIView):
                     "detail": (
                         "Suppression impossible : des commandes sont rattachées "
                         "à cet organisme client."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+# ------------------------------------------------------------------
+# Clients rattaches a un organisme (Module 12)
+# ------------------------------------------------------------------
+
+class ClientListCreateView(generics.ListCreateAPIView):
+    """Liste et creation des clients appartenant a un organisme (Module 12).
+
+    Deuxieme niveau du referentiel : le client est toujours rattache a un
+    organisme. L'agent passe par ?organisme=<id> pour ne charger que les
+    clients du niveau superieur (spec §4 : filtrage reel cote backend, jamais
+    une simple simulation frontend).
+
+    Filtres purement additifs (sans parametre, comportement d'origine) :
+    - ?organisme=<id> : clients d'un seul organisme (relation verifiee en base) ;
+    - ?nif_stat=<valeur> : recherche normalisee scopee a ?organisme (spec §6) ;
+    - ?recherche=<texte> : sous-chaine insensible a la casse sur nom, NIF/STAT,
+      telephone, email et contact responsable.
+    """
+
+    queryset = (
+        Client.objects.select_related("organisme")
+        .annotate(nombre_commandes=Count("commandes"))
+        .order_by("nom")
+    )
+    serializer_class = ClientSerializer
+    permission_classes = [IsAgentSDO]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        params = self.request.query_params
+        organisme = (params.get("organisme") or "").strip()
+        if organisme:
+            queryset = queryset.filter(organisme_id=organisme)
+        nif_stat = (params.get("nif_stat") or "").strip()
+        if nif_stat:
+            ids = [
+                c["id"]
+                for c in correspondances_client_nif_stat(
+                    nif_stat, organisme if organisme else None
+                )
+            ]
+            queryset = queryset.filter(pk__in=ids)
+        texte = (params.get("recherche") or "").strip()
+        if texte:
+            queryset = queryset.filter(
+                Q(nom__icontains=texte)
+                | Q(nif_stat__icontains=texte)
+                | Q(telephone__icontains=texte)
+                | Q(email__icontains=texte)
+                | Q(contact_responsable__icontains=texte)
+            )
+        return queryset
+
+
+class ClientSimilarairesView(generics.ListAPIView):
+    """Suggestion de clients EXISTANT DANS UN ORGANISME dont le nom ressemble a
+    la valeur recherchee (Module 12, §6). Indicatif uniquement : ne refuse rien,
+    ne remplace pas la verification NIF/STAT portee par le serializer.
+
+    ?organisme=<id> (requis) et ?nom=<valeur> ; sans l'un des deux (ou nom trop
+    court), liste vide. Pagination neutralisee, reordonnee par score decroissant.
+    """
+
+    serializer_class = ClientSerializer
+    permission_classes = [IsAgentSDO]
+    pagination_class = None
+
+    def get_queryset(self):
+        ids = [item["id"] for item in self._similarites()]
+        return (
+            Client.objects.filter(pk__in=ids)
+            .select_related("organisme")
+            .annotate(nombre_commandes=Count("commandes"))
+        )
+
+    def _similarites(self):
+        params = self.request.query_params
+        organisme = (params.get("organisme") or "").strip()
+        return clients_noms_similaires(
+            params.get("nom") or "", organisme if organisme else None, limite=5
+        )
+
+    def list(self, request, *args, **kwargs):
+        reponse = super().list(request, *args, **kwargs)
+        ordre = {item["id"]: index for index, item in enumerate(self._similarites())}
+        reponse.data.sort(key=lambda client: ordre.get(client["id"], len(ordre)))
+        return reponse
+
+
+class ClientDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Consultation / modification / suppression d'un client.
+
+    - GET, PUT, PATCH : Agent SDO / Admin ;
+    - DELETE : Admin uniquement, refuse si des commandes sont rattachees
+      (cle etrangere PROTECT : on ne perd pas l'historique, spec §9).
+    """
+
+    queryset = (
+        Client.objects.select_related("organisme")
+        .annotate(nombre_commandes=Count("commandes"))
+        .order_by("nom")
+    )
+    serializer_class = ClientSerializer
+
+    def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [IsAdmin()]
+        return [IsAgentSDO()]
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "Suppression impossible : des commandes sont rattachées "
+                        "à ce client."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
@@ -263,6 +477,20 @@ class DevisListCreateView(generics.ListCreateAPIView):
 
         devis = serializer.save(**prix_revient_kwargs)
 
+        # RG36 (correction Ecart A) : a la creation d'un devis catalogue, le
+        # prix de revient vient d'etre calcule ci-dessus ; le prix de vente saisi
+        # par l'Agent SDO doit rester dans la bande de marge du produit. On
+        # reexecute la meme verification que celle du serializer (chemin
+        # modification) pour que la creation ne puisse pas etre contournee.
+        # Exception : les devis pluriannuels voient leur prix de vente projete
+        # par le serveur plus bas (RG22) - la saisie initiale n'est pas
+        # manipulable, le controle des bornes ne s'applique donc qu'au prix
+        # non pluriannuel.
+        if produit_catalogue and not devis.pluriannuel:
+            message = devis.erreur_prix_vente_hors_marge(devis.prix_vente)
+            if message:
+                raise DRFValidationError({"prix_vente": [message]})
+
         if produit_catalogue:
             # RG27 + RG28 : génère les LigneDevis (chiffrage prévisionnel par
             # composant) et applique les remarques techniques de l'Agent SDO,
@@ -333,6 +561,14 @@ class DevisDetailView(generics.RetrieveUpdateAPIView):
     queryset = _queryset_devis()
     serializer_class = DevisSerializer
     permission_classes = [IsAgentSDO]
+
+    def get_serializer_context(self):
+        # Module 3 : l'indicateur de revision du catalogue n'est calcule que
+        # sur la fiche du devis (une requete de plus). Les listes de commandes
+        # imbriquent le meme serializer sans ce flag.
+        contexte = super().get_serializer_context()
+        contexte["avec_indicateur_catalogue"] = True
+        return contexte
 
     def perform_update(self, serializer):
         try:
@@ -407,6 +643,35 @@ class LectureOuEcritureChefAtelier:
         return [IsChefAtelierPourEcriture()]
 
 
+class FiltrageParAtelierDuChef:
+    """
+    RG17 : restreint la liste et la fiche d'un objet de production aux ateliers
+    dont l'utilisateur a la charge lorsqu'il est Chef d'atelier.
+
+    L'Administrateur, l'Agent SDO et le Magasinier ne sont pas filtres : la
+    lecture de l'avancement leur reste ouverte (contrat teste P3), et leur
+    droit d'ecriture est porte par la permission de role. Le filtre s'applique
+    aussi au detail : un Chef ne peut donc pas atteindre un dossier d'un autre
+    atelier en devinant son identifiant. Un Chef rattaché a zero atelier
+    (`Atelier.chef_atelier` NULL) ne voit ainsi aucun dossier et ne peut ecrire
+    sur aucun : jamais d'acces global implicite.
+
+    La creation d'un objet enfant (etape, execution) passe par une liste, ou
+    DRF n'appelle pas `has_object_permission` : le verrou d'appartenance est
+    donc aussi assure dans les serializers concernes.
+    """
+
+    champ_atelier = "atelier"
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = self.request.user
+        if getattr(user, "role", None) != "CHEF_ATELIER":
+            return queryset
+        ids_ateliers = list(user.ateliers_diriges.values_list("id", flat=True))
+        return queryset.filter(**{f"{self.champ_atelier}__in": ids_ateliers})
+
+
 class AtelierListView(generics.ListAPIView):
     """Liste des ateliers de reference (SPA, SPB)."""
 
@@ -415,10 +680,11 @@ class AtelierListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
 
 
-class DossierFabricationListCreateView(generics.ListCreateAPIView):
+class DossierFabricationListCreateView(FiltrageParAtelierDuChef, generics.ListCreateAPIView):
     """
-    Liste des dossiers de fabrication (SPA et SPB).
-    Tout Chef d'atelier voit et gère les deux ateliers.
+    Liste des dossiers de fabrication.
+    RG17 : un Chef d'atelier ne voit que les dossiers de son ou ses ateliers ;
+    l'Administrateur, l'Agent SDO et le Magasinier voient les deux (suivi).
     Creation reservee a l'Agent SDO (validation devis).
     """
 
@@ -433,9 +699,10 @@ class DossierFabricationListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated()]
 
 
-class DossierFabricationDetailView(LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView):
-    """Lecture pour tout authentifie ; statut modifiable par un Chef d'atelier
-    (SPA/SPB) ou l'Admin (RG17)."""
+class DossierFabricationDetailView(FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView):
+    """Lecture pour tout authentifie ; statut modifiable par le Chef d'atelier
+    de l'atelier concerne (RG17) ou l'Admin. Un Chef d'un autre atelier ne voit
+    pas le dossier (queryset filtre)."""
 
     queryset = DossierFabrication.objects.select_related(
         "commande", "atelier"
@@ -443,33 +710,34 @@ class DossierFabricationDetailView(LectureOuEcritureChefAtelier, generics.Retrie
     serializer_class = DossierFabricationSerializer
 
 
-class EtapeProductionListCreateView(LectureOuEcritureChefAtelier, generics.ListCreateAPIView):
+class EtapeProductionListCreateView(FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.ListCreateAPIView):
     """
-    Liste des etapes de production. Correctif : la lecture etait reservee au
-    seul Chef d'atelier (IsChefAtelier), empechant l'Agent SDO ou le
-    Magasinier de consulter l'avancement - desormais ouverte a tout
-    utilisateur authentifie, comme pour les dossiers de fabrication.
-    La creation reste reservee au Chef d'atelier (et l'Admin), et un Chef
-    d'atelier ne voit/ne peut creer que les etapes des dossiers de son
-    propre atelier (correctif : aucune verification d'appartenance
-    n'existait auparavant).
+    Liste des etapes de production. La lecture est ouverte a tout utilisateur
+    authentifie (Agent SDO, Magasinier suivent l'avancement) ; la creation
+    reste reservee au Chef d'atelier (et a l'Admin).
+    RG17 : un Chef ne voit que les etapes des dossiers de son propre atelier
+    (queryset filtre), et ne peut en creer que sur un dossier de son atelier
+    (verrou dans EtapeProductionSerializer).
     """
 
     queryset = EtapeProduction.objects.select_related("dossier", "dossier__atelier").all()
     serializer_class = EtapeProductionSerializer
+    champ_atelier = "dossier__atelier"
 
 
 class EtapeProductionDetailView(
-    LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
+    FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
 ):
     """
     Consultation et mise a jour d'une etape de production : lecture ouverte a
-    tout utilisateur authentifie, modification reservee au Chef d'atelier
-    (ou l'Admin) comme pour les dossiers de fabrication (RG17).
+    tout utilisateur authentifie hors Chef (suivi), modification reservee au
+    Chef d'atelier de l'atelier concerne ou a l'Admin (RG17). Un Chef d'un
+    autre atelier ne voit pas l'etape (queryset filtre).
     """
 
     queryset = EtapeProduction.objects.select_related("dossier", "dossier__atelier").all()
     serializer_class = EtapeProductionSerializer
+    champ_atelier = "dossier__atelier"
 
 
 # ------------------------------------------------------------------
@@ -483,17 +751,34 @@ class ArticleListCreateView(generics.ListCreateAPIView):
     serializer_class = ArticleSerializer
     permission_classes = [IsMagasinier]
 
+    @transaction.atomic
+    def perform_create(self, serializer):
+        # Module 3 : le cout unitaire initial est journalise (valeur avant
+        # vide) ; ni la date ni l'auteur ne viennent du client.
+        article = serializer.save()
+        historiser(article, None, self.request.user, justification_de(self.request))
+
 
 class ArticleDetailView(generics.RetrieveUpdateAPIView):
     """
     Consultation et mise a jour d'un article. La quantite en stock reste
     en lecture seule ici (cf. ArticleSerializer) : elle ne change que via
     la creation d'un MouvementStock, pour garantir la tracabilite.
+
+    Le cout unitaire, lui, est modifiable par le Magasinier : chaque
+    changement reel est journalise par le module d'historique (module 3),
+    sans quoi la revision ecraserait la valeur ayant servi aux chiffrages.
     """
 
     queryset = Article.objects.all()
     serializer_class = ArticleSerializer
     permission_classes = [IsMagasinier]
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        avant = relever_valeurs(serializer.instance)
+        article = serializer.save()
+        historiser(article, avant, self.request.user, justification_de(self.request))
 
 
 class MouvementStockListCreateView(generics.ListCreateAPIView):
@@ -687,18 +972,23 @@ class LigneOperationDevisDetailView(generics.RetrieveUpdateDestroyAPIView):
 
 
 class ExecutionOperationListCreateView(
-    LectureOuEcritureChefAtelier, generics.ListCreateAPIView
+    FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.ListCreateAPIView
 ):
     """
     Liste et creation des executions d'operation sur un poste (RG35, RG38).
-    Accessible en lecture a tout utilisateur authentifie ;
-    creation reservee au Chef d'atelier (et l'Administrateur).
+    Lecture ouverte a tout authentifie hors Chef (suivi) ; creation reservee au
+    Chef d'atelier (et a l'Admin).
+    RG17 : un Chef ne voit que les executions des dossiers de son atelier
+    (queryset filtre) et ne peut en saisir que sur un dossier de son atelier
+    (verrou dans ExecutionOperationSerializer) ; il ne saisit plus
+    automatiquement sur SPA et SPB.
     """
 
     queryset = ExecutionOperation.objects.select_related(
         "dossier", "poste", "ligne_operation_devis", "utilisateur"
     ).all()
     serializer_class = ExecutionOperationSerializer
+    champ_atelier = "dossier__atelier"
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -708,21 +998,133 @@ class ExecutionOperationListCreateView(
         return queryset
 
     def perform_create(self, serializer):
-        # Tout Chef d'atelier peut saisir sur SPA et SPB ; la restriction de
-        # role est portee par LectureOuEcritureChefAtelier.
+        # Le serializer verrouille l'appartenance du dossier a l'atelier du Chef
+        # (RG17) ; l'auteur de la saisie reste l'utilisateur demande.
         serializer.save(utilisateur=self.request.user)
 
 
 class ExecutionOperationDetailView(
-    LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
+    FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView
 ):
     """
     Consultation et mise a jour d'une execution d'operation (RG35) : la
     correction d'un temps reel mal saisi reste reservee au Chef d'atelier
-    (SPA/SPB) ou a l'Administrateur.
+    de l'atelier concerne ou a l'Administrateur (RG17). Un Chef d'un autre
+    atelier ne voit pas l'execution (queryset filtre).
+
+    Module 7 (F) : la correction n'efface pas l'historique — l'auteur de la
+    saisie d'origine et sa date restent inchangees, le dernier correcteur est
+    horodate cote backend (modifie_par), jamais fourni par le client.
     """
 
     queryset = ExecutionOperation.objects.select_related(
-        "dossier", "poste", "ligne_operation_devis", "utilisateur"
+        "dossier", "dossier__atelier", "poste", "ligne_operation_devis", "utilisateur"
     ).all()
     serializer_class = ExecutionOperationSerializer
+    champ_atelier = "dossier__atelier"
+
+    def perform_update(self, serializer):
+        serializer.save(modifie_par=self.request.user)
+
+
+ACTIONS_EXECUTION = ("demarrer", "terminer", "valider")
+
+
+class ExecutionOperationActionView(FiltrageParAtelierDuChef, generics.GenericAPIView):
+    """
+    Module 7 (B, E) : actions d'execution reelle sur une operation —
+    demarrer, terminer, valider.
+
+    Les trois statuts existants (PLANIFIEE, EN_COURS, EXECUTEE, RG38) sont
+    seuls utilises : aucun statut invente. Les actions portent l'horodatage
+    et bloquent les doubles demarrages comme les doubles clotures ; le
+    controle est realise ici, cote backend (section E), non dans la seule
+    interface React.
+
+    Perimetre (RG17, herite du module 6) : le queryset filtre deja sur les
+    ateliers dont l'appelant a la charge — un Chef d'un autre atelier ou un
+    Chef sans aucun atelier rattache recoit un 404 explicite, jamais un acces
+    global implicite. L'ecriture reste reservee au Chef d'atelier et a
+    l'Administrateur (RG17) ; l'Agent SDO et le Magasinier ne valident rien.
+
+    Concurrence : la ligne est verrouillee (select_for_update) pendant toute
+    l'action, dans une transaction — deux demarrages simultanes ne peuvent
+    pas passer tous les deux.
+    """
+
+    queryset = ExecutionOperation.objects.select_related(
+        "dossier", "dossier__atelier", "dossier__commande", "poste",
+        "ligne_operation_devis", "etape", "utilisateur",
+    ).all()
+    serializer_class = ExecutionOperationSerializer
+    permission_classes = [IsChefAtelierPourEcriture]
+    champ_atelier = "dossier__atelier"
+
+    @transaction.atomic
+    def post(self, request, pk, action):
+        if action not in ACTIONS_EXECUTION:
+            raise NotFound("Action d'exécution inconnue.")
+
+        # Perimetre d'abord (RG17) : le filtre du mixin ne connait que les
+        # ateliers dont l'appelant a la charge. Hors perimetre ou execution
+        # inexistante, meme reponse : un 404, jamais un acces global implicite.
+        if not self.get_queryset().filter(pk=pk).exists():
+            raise NotFound("Exécution introuvable dans votre périmètre d'atelier.")
+
+        # Verrou de ligne ensuite, pour la duree de la transaction (double
+        # clic, requetes paralleles) : sur la table seule, sans jointure —
+        # Oracle refuse LIMIT/OFFSET combine a select_for_update (d'ou l'usage
+        # de get() plutt que first()), comme pour les mouvements de stock
+        # (Article.objects.select_for_update().get()).
+        execution = ExecutionOperation.objects.select_for_update().get(pk=pk)
+
+        Statut = ExecutionOperation.Statut
+        dossier = execution.dossier
+
+        if action in ("demarrer", "terminer"):
+            # Le dossier doit rester ouvert : cloture == plus d'ecriture de
+            # production (garde identique dans le serializer, cohérence §G).
+            if dossier.statut_production == DossierFabrication.Statut.TERMINE:
+                raise DRFValidationError({
+                    "dossier": "Le dossier est clôturé : aucune exécution ne peut démarrer ni se terminer."
+                })
+            if dossier.commande.statut == Commande.Statut.ANNULEE:
+                raise DRFValidationError({
+                    "dossier": "La commande est annulée : son dossier de fabrication ne peut plus progresser."
+                })
+
+        if action == "demarrer":
+            if execution.statut == Statut.EN_COURS:
+                raise DRFValidationError({"statut": "Cette exécution est déjà démarrée (double démarrage refusé)."})
+            if execution.statut == Statut.EXECUTEE:
+                raise DRFValidationError({"statut": "Cette exécution est déjà terminée ; une correction passe par la modification, pas par un redémarrage."})
+            execution.statut = Statut.EN_COURS
+            execution.modifie_par = request.user
+            # save() pose date_debut = maintenant (convention RG7 du modele).
+            execution.save(update_fields=[
+                "statut", "date_debut", "date_fin", "modifie_par", "date_modification",
+            ])
+        elif action == "terminer":
+            if execution.statut == Statut.PLANIFIEE:
+                raise DRFValidationError({"statut": "Démarrez l'exécution avant de la terminer."})
+            if execution.statut == Statut.EXECUTEE:
+                raise DRFValidationError({"statut": "Cette exécution est déjà terminée (double clôture refusée)."})
+            execution.statut = Statut.EXECUTEE
+            execution.modifie_par = request.user
+            # save() pose date_fin = maintenant ; la fin ne peut preceder le
+            # debut, le modele garantit l'incoherence meme sur donnees anciennes.
+            execution.save(update_fields=[
+                "statut", "date_debut", "date_fin", "modifie_par", "date_modification",
+            ])
+        else:  # valider
+            if execution.statut != Statut.EXECUTEE:
+                raise DRFValidationError({"statut": "Seule une exécution terminée peut être validée."})
+            if execution.valide_par_id is not None:
+                raise DRFValidationError({"valide_par": "Cette exécution a déjà été validée."})
+            execution.valide_par = request.user
+            execution.date_validation = timezone.now()
+            execution.save(update_fields=[
+                "valide_par", "date_validation", "date_debut", "date_fin", "date_modification",
+            ])
+
+        return Response(self.get_serializer(execution).data)

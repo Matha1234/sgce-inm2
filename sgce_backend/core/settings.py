@@ -122,6 +122,18 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# ── Checks système ───────────────────────────────────────────────────────
+# W036 : « Oracle does not support unique constraints with conditions ».
+# La contrainte conditionnelle uniq_client_nif_par_organisme (Module 12)
+# est voulue : elle enforce l'unicite (organisme, NIF) en base sur les
+# backends qui supportent les index partiels (dev/CI) et n'est
+# volontairement un no-op que sur Oracle, ou le serializer ClientSerializer
+# porte la meme regle (verification normalisee scopee a l'organisme, spec
+# §6/§8). Une cle unique composite simple etait impossible sur Oracle : elle
+# refuserait plusieurs clients sans NIF dans un meme organisme (ORA-00001,
+# verifie en test). Silence attendu, conforme au HINT de Django.
+SILENCED_SYSTEM_CHECKS = ['models.W036']
+
 # ── CORS ─────────────────────────────────────────────────────────────────
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
@@ -167,6 +179,13 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.IsAuthenticated',
     ),
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    # Module 4 (Phase B) : les regles de gestion sont portees par les modeles
+    # et s'expriment en django.core.exceptions.ValidationError. Sans cette
+    # ligne, un refus metier (RG36 hors bande, prix de revient nul,
+    # nomenclature insuffisante, prorata impossible) remontait en exception
+    # non interceptee : reponse 500 au lieu d'un 400 lisible par
+    # premierMessageErreur(). Voir core/errors.py.
+    'EXCEPTION_HANDLER': 'core.errors.exception_handler',
     # P3 : pas de DEFAULT_THROTTLE_CLASSES - les ecrans du SGCE legitimes
     # declenchent des rafales de requetes (tableaux, exports, photos) qu'un
     # seuil global finirait par casser. Ces deux seuils ne visent que les

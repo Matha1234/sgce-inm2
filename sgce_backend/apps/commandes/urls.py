@@ -4,6 +4,9 @@ from .views import (
     ArticleDetailView,
     ArticleListCreateView,
     AtelierListView,
+    ClientDetailView,
+    ClientListCreateView,
+    ClientSimilarairesView,
     CommandeDetailView,
     CommandeAnnulerView,
     CommandeListCreateView,
@@ -13,6 +16,7 @@ from .views import (
     DossierFabricationListCreateView,
     EtapeProductionDetailView,
     EtapeProductionListCreateView,
+    ExecutionOperationActionView,
     ExecutionOperationDetailView,
     ExecutionOperationListCreateView,
     LigneMatiereDevisDetailView,
@@ -24,11 +28,21 @@ from .views import (
     OptionDevisListCreateView,
     OrganismeClientDetailView,
     OrganismeClientListCreateView,
+    OrganismeClientSimilarairesView,
 )
 
 urlpatterns = [
     path("organismes/", OrganismeClientListCreateView.as_view(), name="organismes-list"),
+    # Module 11 (§7) : suggestions par nom, non bloquantes. Declaree avant la
+    # route <int:pk> pour rester sans equivoque sur le préfixe.
+    path("organismes/similaires/", OrganismeClientSimilarairesView.as_view(), name="organismes-similaires"),
     path("organismes/<int:pk>/", OrganismeClientDetailView.as_view(), name="organismes-detail"),
+
+    # Module 12 : deuxieme niveau du referentiel, les clients rattaches a un
+    # organisme. Routes declarees avant <int:pk> pour lever toute equivoque.
+    path("clients/", ClientListCreateView.as_view(), name="clients-list"),
+    path("clients/similaires/", ClientSimilarairesView.as_view(), name="clients-similaires"),
+    path("clients/<int:pk>/", ClientDetailView.as_view(), name="clients-detail"),
 
     path("commandes/", CommandeListCreateView.as_view(), name="commandes-list"),
     path("commandes/<int:pk>/", CommandeDetailView.as_view(), name="commandes-detail"),
@@ -62,4 +76,11 @@ urlpatterns = [
 
     path("executions-operation/", ExecutionOperationListCreateView.as_view(), name="executions-operation-list"),
     path("executions-operation/<int:pk>/", ExecutionOperationDetailView.as_view(), name="executions-operation-detail"),
+    # Module 7 (B, E) : actions reelles demarrer / terminer / valider, gardees
+    # cote backend et verrouillees en transaction (voir ExecutionOperationActionView).
+    path(
+        "executions-operation/<int:pk>/<str:action>/",
+        ExecutionOperationActionView.as_view(),
+        name="executions-operation-action",
+    ),
 ]

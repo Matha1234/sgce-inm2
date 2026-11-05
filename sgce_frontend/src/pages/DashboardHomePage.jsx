@@ -311,44 +311,69 @@ export default function DashboardHomePage() {
       .filter((x) => x.value > 0), [dossiers, t]);
 
   const chargeParAtelier = useMemo(() => {
+    // Correction : la carte etait indexee par `a.nom` (code « SPA ») alors que
+    // les dossiers portent `d.atelier_nom` (libelle « Service de Production A ») :
+    // les deux cles ne se rejoignaient jamais, ce qui doublait chaque atelier
+    // (une ligne sans charge, une ligne sans capacite). On indexe desormais par
+    // identifiant d'atelier, commun aux deux sources. La definition metier de la
+    // charge (nombre de dossiers) reste inchangee : la charge en minutes releve
+    // de la decision Q2, non validee.
     const map = {};
     const nonAffecte = t("dashboard.nonAffecte");
     ateliers.forEach((a) => {
-      map[a.nom] = {
-        atelier: a.nom, enCours: 0, total: 0,
-        chefAtelierNom: a.chef_atelier_nom, capacite: a.capacite,
+      map[a.id] = {
+        id: a.id,
+        atelier: a.nom,
+        enCours: 0,
+        total: 0,
+        chefAtelierNom: a.chef_atelier_nom ?? null,
+        capacite: Number(a.capacite) || 0,
       };
     });
     dossiers.forEach((d) => {
-      const nom = d.atelier_nom || nonAffecte;
-      map[nom] ||= { atelier: nom, enCours: 0, total: 0 };
-      map[nom].total++;
-      if (d.statut_production === "EN_COURS") map[nom].enCours++;
+      const cle = d.atelier ?? "__non_affecte__";
+      if (!map[cle]) {
+        map[cle] = {
+          id: cle, atelier: d.atelier_nom || nonAffecte,
+          enCours: 0, total: 0, chefAtelierNom: null, capacite: 0,
+        };
+      }
+      if (d.atelier_nom) map[cle].atelier = d.atelier_nom;
+      map[cle].total++;
+      if (d.statut_production === "EN_COURS") map[cle].enCours++;
     });
     return Object.values(map);
   }, [dossiers, ateliers, t]);
 
   const ateliersComparaison = useMemo(() =>
-    chargeParAtelier.map((a) => ({
-      label: a.atelier,
-      chef: a.chefAtelierNom || null,
-      valeurs: [
-        {
-          label: t("dashboard.atelier.enCours"),
-          pourcentage: a.total ? Math.round((a.enCours / a.total) * 100) : 0,
-          couleur: "#1565c0",
-          detail: `${a.enCours} / ${a.total} ${t("dashboard.atelier.dossiers")}`,
-        },
-        ...(a.capacite
-          ? [{
-              label: t("dashboard.atelier.capacite"),
-              pourcentage: Math.min(100, Math.round((a.total / a.capacite) * 100)),
-              couleur: "#6a1b9a",
-              detail: `${a.total} / ${a.capacite} (${t("dashboard.atelier.capaciteDetail")})`,
-            }]
-          : []),
-      ],
-    })), [chargeParAtelier, t]);
+    chargeParAtelier.map((a) => {
+      const capaciteValidee = Number(a.capacite) > 0;
+      const occupation = capaciteValidee
+        ? Math.min(100, Math.round((a.total / a.capacite) * 100))
+        : null;
+      return {
+        label: a.atelier,
+        chef: a.chefAtelierNom || null,
+        valeurs: [
+          {
+            label: t("dashboard.atelier.enCours"),
+            pourcentage: a.total > 0 ? Math.round((a.enCours / a.total) * 100) : 0,
+            couleur: "#1565c0",
+            detail: `${a.enCours} / ${a.total} ${t("dashboard.atelier.dossiers")}`,
+          },
+          // Capacite nulle ou absente : aucune barre, aucun NaN/Infinity — la
+          // capacite doit etre renseignee (Q3) avant d'afficher un taux.
+          ...(capaciteValidee
+            ? [{
+                label: t("dashboard.atelier.capacite"),
+                pourcentage: occupation,
+                couleur: "#6a1b9a",
+                detail: `${a.total} / ${a.capacite} (${t("dashboard.atelier.capaciteDetail")})`,
+              }]
+            : []),
+        ],
+      };
+    }), [chargeParAtelier, t]);
 
   const rentabiliteSegments = useMemo(() =>
     rentabilite ? [
@@ -448,7 +473,7 @@ export default function DashboardHomePage() {
           e.colonnePerso(t("dashboard.export.atelier"), (r) => r.atelier),
           e.colonnePerso(t("dashboard.export.enCours"), (r) => r.enCours, "right"),
           e.colonnePerso(t("dashboard.export.totalDossiers"), (r) => r.total, "right"),
-          e.colonnePerso(t("dashboard.export.capacite"), (r) => r.capacite ?? "—", "right"),
+          e.colonnePerso(t("dashboard.export.capacite"), (r) => (Number(r.capacite) > 0 ? r.capacite : "—"), "right"),
         ],
         lignes: chargeParAtelier,
       });

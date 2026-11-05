@@ -77,6 +77,18 @@ class MouvementStockNotificationTests(TestCase):
         )
 
     def test_sortie_rattachee_a_un_dossier_notifie_le_chef_atelier(self):
+        # Module 5 (décision 4.4) : une sortie se paie sur la réservation propre
+        # du dossier. La réservation préalable est créée HORS captureOnCommit-
+        # Callbacks : son callback reste attaché à la transaction du test, qui
+        # ne commite jamais, donc elle ne produit aucune notification et ne
+        # change pas les comptages vérifiés plus bas.
+        MouvementStock.objects.create(
+            article=self.article,
+            dossier=self.dossier,
+            type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
+            quantite=10,
+        )
+
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
                 article=self.article,
@@ -92,12 +104,15 @@ class MouvementStockNotificationTests(TestCase):
         self.assertIn(self.dossier.numero_dossier, notifs_chef.first().message)
 
     def test_franchissement_du_seuil_notifie_magasinier_et_admin(self):
-        # Stock 100, seuil 20 : une sortie de 85 fait passer le stock à 15,
-        # sous le seuil -> doit déclencher une notification d'alerte.
+        # Stock 100, seuil 20. Module 5 (décision 4.4) : une sortie doit rester
+        # dans la couverture de son dossier, elle n'entame donc plus le stock
+        # disponible — c'est la réservation qui le consomme (RG34). Le
+        # franchissement du seuil provient donc de la réservation de 85.
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
                 article=self.article,
-                type_mouvement=MouvementStock.TypeMouvement.SORTIE,
+                dossier=self.dossier,
+                type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
                 quantite=85,
             )
 
@@ -111,16 +126,21 @@ class MouvementStockNotificationTests(TestCase):
             self.assertEqual(self._mouvements_notifies(user).count(), 1)
 
     def test_pas_de_notification_repetee_si_deja_en_alerte(self):
+        # Deux réservations successives sur le même dossier : 85 puis 5. La
+        # première fait passer le disponible sous le seuil, la seconde trouve
+        # l'article déjà en alerte : une seule alerte doit partir.
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
                 article=self.article,
-                type_mouvement=MouvementStock.TypeMouvement.SORTIE,
+                dossier=self.dossier,
+                type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
                 quantite=85,
             )
         with self.captureOnCommitCallbacks(execute=True):
             MouvementStock.objects.create(
                 article=self.article,
-                type_mouvement=MouvementStock.TypeMouvement.SORTIE,
+                dossier=self.dossier,
+                type_mouvement=MouvementStock.TypeMouvement.RESERVATION,
                 quantite=5,
             )
 
@@ -142,11 +162,19 @@ class MouvementStockNotificationTests(TestCase):
 
 class AlerteSeuilSortieCouverteParReservationTests(TestCase):
     """
-    P2 : pour une SORTIE, seule la part « hors réservation » entame le stock
-    disponible ; la part couverte par la réservation du dossier en avait déjà
-    été retranchée à la réservation. Le signal recalculait le « disponible avant
-    » avec la quantité totale, ce qui faisait apparaitre une baisse fictive et
-    générait une alerte de seuil en double à la sortie physique.
+    P2, puis module 5 : pour une SORTIE, seule la part « hors réservation »
+    entamait le stock disponible ; la part couverte par la réservation du dossier
+    en avait déjà été retranchée à la réservation. Le signal recalculait le
+    « disponible avant » avec la quantité totale, ce qui faisait apparaitre une
+    baisse fictive et générait une alerte de seuil en double à la sortie
+    physique.
+
+    Module 5 (décisions 4.4 et 4.5) : la part hors réservation n'existe plus —
+    une sortie ne peut pas dépasser la couverture PROPRE du dossier. Une sortie
+    ne touche donc plus jamais le stock disponible : le franchissement du seuil
+    se produit à la réservation. L'exposé _quantite_hors_reservation reste à
+    Decimal("0") pour une sortie, ce qui rend ce calcul correct sans modifier le
+    signal (aucune modification du module de notifications dans cette phase).
     """
 
     def setUp(self):
@@ -200,13 +228,28 @@ class AlerteSeuilSortieCouverteParReservationTests(TestCase):
         # Le disponible n'a pas bougé : aucune nouvelle alerte a la sortie.
         self.assertEqual(self._alertes().count(), 1)
 
-    def test_sortie_partiellement_couverte_declenche_l_alerte_reelle(self):
+    def test_deuxieme_reservation_franchit_le_seuil_et_la_sortie_ne_duplique_pas(self):
+        """L'alerte doit refléter la consommation réelle du disponible.
+
+        Module 5 : l'ancien scénario (réserver 40 puis sortir 80, dont 40 hors
+        réservation) est devenu illégal — une sortie ne peut pas dépasser la
+        couverture de son dossier. Le même contrôle de l'alerte « réelle » se
+        fait donc avec deux réservations qui consomment le disponible, puis une
+        sortie entièrement couverte qui ne doit rien déclencher de plus.
+        """
         article = self._article(stock=100, seuil=20)
         self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 40)
         self.assertEqual(self._alertes().count(), 0)
 
-        # Sortie de 80 dont 40 couverts par la reservation : seuls 40 entament
-        # le disponible, qui passe de 60 a 20 — sous le seuil. L'alerte doit partir.
+        # Seconde réservation de 40 : le disponible passe de 60 a 20, sous le
+        # seuil. L'alerte doit partir a la réservation, pas a la sortie.
+        self._mouvement(article, MouvementStock.TypeMouvement.RESERVATION, 40)
+        article.refresh_from_db()
+        self.assertTrue(article.est_en_alerte)
+        self.assertEqual(self._alertes().count(), 1)
+
+        # La sortie de 80 est entierement couverte : elle solde la réservation
+        # sans entamer le disponible — aucune deuxieme alerte.
         self._mouvement(article, MouvementStock.TypeMouvement.SORTIE, 80)
         article.refresh_from_db()
         self.assertTrue(article.est_en_alerte)

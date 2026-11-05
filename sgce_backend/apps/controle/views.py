@@ -5,12 +5,24 @@ from rest_framework.views import APIView
 
 from apps.utilisateurs.permissions import IsChefAtelier, IsRole
 
+from . import services
 from .models import ControlePrixRevient
 from .serializers import ControlePrixRevientSerializer, TableauBordRentabiliteSerializer
 
 # Consultation des contrôles : Agent SDO (clôture / suivi), Chef d'atelier, Admin.
 # Création : Chef d'atelier (+ Admin) uniquement (PR-08).
 IsConsultControle = IsRole.for_roles("ADMIN", "AGENT_SDO", "CHEF_ATELIER")
+# Module 8 : calculer / recalculer, corriger et clôturer sont des actes
+# d'autorité réservés au Chef d'atelier (et à l'Admin), comme la création
+# (PR-08). Aucun droit nouveau n'est accordé à l'Agent SDO ni au Magasinier.
+IsEcritureControle = IsChefAtelier
+
+
+def _serializer_detail(controle, request):
+    """Re-sérialise la fiche avec le diagnostic d'analyse (contexte dédié)."""
+    return ControlePrixRevientSerializer(
+        controle, context={"request": request, "avec_analyse": True}
+    )
 
 
 class ControlePrixRevientListCreateView(generics.ListCreateAPIView):
@@ -26,7 +38,7 @@ class ControlePrixRevientListCreateView(generics.ListCreateAPIView):
         queryset = ControlePrixRevient.objects.select_related(
             "dossier", "dossier__atelier", "dossier__commande",
             "dossier__commande__devis", "composant", "ligne_devis",
-        ).all()
+        ).prefetch_related("corrections__auteur").all()
         dossier_id = self.request.query_params.get("dossier")
         if dossier_id:
             queryset = queryset.filter(dossier_id=dossier_id)
@@ -43,7 +55,13 @@ class ControlePrixRevientListCreateView(generics.ListCreateAPIView):
 
 
 class ControlePrixRevientDetailView(generics.RetrieveAPIView):
-    """Consultation d'une fiche de contrôle du prix de revient. Non modifiable après création."""
+    """Consultation d'une fiche de contrôle du prix de revient. Non modifiable après création.
+
+    La correction d'un coût réel ne passe PAS par un PUT/PATCH ici (aucun champ
+    d'audit ni de motif ne serait exige) : elle emprunte l'endpoint dédié
+    /controles/<id>/corriger/ (module 8, §7), qui impose motif, auteur et date
+    côté backend et journalise l'historique.
+    """
 
     serializer_class = ControlePrixRevientSerializer
     permission_classes = [IsConsultControle]
@@ -52,7 +70,12 @@ class ControlePrixRevientDetailView(generics.RetrieveAPIView):
         return ControlePrixRevient.objects.select_related(
             "dossier", "dossier__atelier", "dossier__commande",
             "dossier__commande__devis", "composant", "ligne_devis",
-        ).all()
+        ).prefetch_related("corrections__auteur", "cloture_par").all()
+
+    def get_serializer_context(self):
+        # La fiche détaillée porte son diagnostic d'analyse (écarts, sources,
+        # bloquants) ; la liste l'omet pour rester légère.
+        return {"request": self.request, "avec_analyse": True}
 
 
 class TableauBordRentabiliteView(APIView):
@@ -90,3 +113,102 @@ class TableauBordRentabiliteView(APIView):
         }
         serializer = TableauBordRentabiliteSerializer(donnees)
         return Response(serializer.data)
+
+
+class _FicheControleActionView(generics.GenericAPIView):
+    """
+    Base des actes d'autorité sur une fiche (calculer / corriger / clôturer) :
+    même queryset, mêmes droits (Chef d'atelier ou Admin, PR-08). La logique
+    métier vit dans apps.controle.services, pas ici.
+    """
+
+    permission_classes = [IsEcritureControle]
+    serializer_class = ControlePrixRevientSerializer
+
+    def get_queryset(self):
+        return ControlePrixRevient.objects.select_related(
+            "dossier", "dossier__atelier", "dossier__commande",
+            "dossier__commande__devis", "composant", "ligne_devis",
+        )
+
+
+class ControleCalculView(_FicheControleActionView):
+    """
+    POST /api/controles/<pk>/calculer/ — (re)calcule les coûts réels depuis les
+    sources (matières consommées + exécutions validées) et les enregistre
+    (module 8, §3/§4/§6). Refusé si la fiche est clôturée (§8).
+    """
+
+    def post(self, request, pk):
+        controle = self.get_object()
+        services.appliquer_calculs_automatiques(controle)
+        controle.refresh_from_db()
+        return Response(_serializer_detail(controle, request).data)
+
+
+class ControleCorrigerView(_FicheControleActionView):
+    """
+    POST /api/controles/<pk>/corriger/ — correction manuelle justifiée et
+    auditée d'un coût réel (module 8, §7). Corps : {champ, valeur, motif}.
+    L'auteur et la date sont posés côté serveur ; la valeur automatique est
+    conservée et journalisée ; aucune source (stock/production) n'est touchée.
+    """
+
+    def post(self, request, pk):
+        controle = self.get_object()
+        services.corriger_controle(
+            controle,
+            champ=request.data.get("champ"),
+            valeur=request.data.get("valeur"),
+            motif=request.data.get("motif"),
+            utilisateur=request.user,
+        )
+        controle.refresh_from_db()
+        return Response(_serializer_detail(controle, request).data)
+
+
+class ControleCloturerView(_FicheControleActionView):
+    """
+    POST /api/controles/<pk>/cloturer/ — clôture du contrôle (module 8, §8),
+    bloquée si les données réelles obligatoires sont manquantes ou incohérentes.
+    Une fois clôturée, la fiche est protégée (ni recalcul ni correction).
+    """
+
+    def post(self, request, pk):
+        controle = self.get_object()
+        services.cloturer_controle(controle, utilisateur=request.user)
+        controle.refresh_from_db()
+        return Response(_serializer_detail(controle, request).data)
+
+
+class ControleAnalyseView(APIView):
+    """
+    GET /api/controles/analyse/?dossier=<id>[&composant=<id>]
+    Comparaison réel/prévisionnel et diagnostic de fiabilité d'un dossier,
+    calculés à la volée sans écrire (module 8, §5/§8). En consultation comme la
+    liste des contrôles (Agent SDO, Chef d'atelier, Admin).
+
+    Sans `composant`, l'analyse est globale (matière imputable au dossier) ;
+    avec, la production seule est imputable au composant et la matière réelle
+    est exposée nullaire avec l'avertissement correspondant (§13).
+    """
+
+    permission_classes = [IsConsultControle]
+
+    def get(self, request):
+        from apps.commandes.models import DossierFabrication
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        dossier_id = request.query_params.get("dossier")
+        if not dossier_id:
+            raise DjangoValidationError({"dossier": "Paramètre dossier obligatoire."})
+        dossier = DossierFabrication.objects.filter(pk=dossier_id).first()
+        if dossier is None:
+            from rest_framework.exceptions import NotFound
+            raise NotFound("Dossier introuvable.")
+        composant_id = request.query_params.get("composant")
+        return Response(
+            services.analyser_prix_revient(
+                dossier, composant_id=int(composant_id) if composant_id else None
+            )
+        )

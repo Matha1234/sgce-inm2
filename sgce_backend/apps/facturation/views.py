@@ -1,12 +1,18 @@
 from django.db import transaction
+from django.http import FileResponse, Http404
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 
 from apps.commandes.models import Commande
 from apps.utilisateurs.permissions import IsAgentSDO
 
-from .models import Facture
-from .serializers import FacturePaiementSerializer, FactureSerializer
+from .models import EncaissementFacture, Facture
+from .serializers import (
+    EncaissementSerializer,
+    FacturePaiementSerializer,
+    FactureSerializer,
+)
 
 
 class FactureListCreateView(generics.ListCreateAPIView):
@@ -48,11 +54,16 @@ class FactureDetailView(generics.RetrieveUpdateAPIView):
     (PATCH {"statut_paiement": "PAYEE"}), reservee a l'Agent SDO et a l'Admin —
     jusqu'ici le champ etait invisible et aucune vue ne le modifiait, donc aucun
     encaissement ne pouvait etre constate.
+
+    Module 9 : le PATCH accepte en plus les elements facultatifs de
+    constatation (date, reference, mode, motif, justificatif multipart) ;
+    toute evolution est journalisee par le service unique.
     """
 
     queryset = Facture.objects.select_related("dossier", "dossier__commande").all()
     serializer_class = FactureSerializer
     permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_permissions(self):
         if self.request.method in {"PUT", "PATCH"}:
@@ -63,3 +74,49 @@ class FactureDetailView(generics.RetrieveUpdateAPIView):
         if self.request.method in {"PUT", "PATCH"}:
             return FacturePaiementSerializer
         return FactureSerializer
+
+
+class EncaissementListView(generics.ListAPIView):
+    """
+    Historique des constatations d'encaissement d'une facture (module 9, §4).
+    Lecture ouverte a tout utilisateur authentifie autorise a consulter les
+    factures (aucun droit nouveau, §9) ; le contenu des justificatifs reste
+    reserve a IsAgentSDO via l'endpoint de telechargement.
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = EncaissementSerializer
+
+    def get_queryset(self):
+        return (
+            EncaissementFacture.objects.filter(facture_id=self.kwargs["facture_pk"])
+            .select_related("facture", "enregistre_par")
+            .order_by("-date_enregistrement")
+        )
+
+
+class JustificatifEncaissementView(generics.RetrieveAPIView):
+    """
+    Telechargement authentifie d'un justificatif (module 9, §7 : « ne rends
+    pas un justificatif public par defaut »). Les fichiers sont stockes hors
+    de portee publique nginx (MEDIA_ROOT/prive) et servis uniquement ici,
+    aux roles habilites sur la facturation (Agent SDO / Admin, §9).
+    """
+
+    permission_classes = [IsAgentSDO]
+    serializer_class = EncaissementSerializer  # non utilise ; requiert un serializer
+
+    def get_queryset(self):
+        # L'ecriture doit appartenir a la facture de l'URL : pas de
+        # telechargement croise par simple substitution de pk (§9).
+        return EncaissementFacture.objects.filter(facture_id=self.kwargs["facture_pk"])
+
+    def retrieve(self, request, *args, **kwargs):
+        ecriture = self.get_object()
+        if not ecriture.justificatif:
+            raise Http404("Aucun justificatif pour cette constatation.")
+        return FileResponse(
+            ecriture.justificatif.open("rb"),
+            as_attachment=True,
+            filename=ecriture.justificatif.name.rsplit("/", 1)[-1],
+        )
