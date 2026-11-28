@@ -15,6 +15,7 @@ Contrat testé (spécification §3 à §11) :
     routes clients, et la suppression reste protégée par PROTECT.
 """
 
+from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -174,6 +175,9 @@ class ClientApiTests(TestCase):
                 "/api/clients/", {"organisme": org.id, "nom": nom}, format="json"
             )
             self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertEqual(
+            Client.objects.filter(organisme=org, nif_stat__isnull=True).count(), 2
+        )
 
     def test_liste_filtree_par_organisme(self):
         """§4 : le filtrage par organisme est réel côté backend."""
@@ -226,6 +230,27 @@ class ClientApiTests(TestCase):
         _client(org, "Direction des Impôts")
         reponse = self.client.get("/api/clients/similaires/", {"nom": "impots"})
         self.assertEqual(reponse.json(), [])
+
+
+class ContraintesNifClientTests(TestCase):
+    """La base protège les NIF renseignés, sans bloquer les absences."""
+
+    def test_unicite_directe_est_scopee_a_l_organisme(self):
+        org_a = _organisme("Org A")
+        org_b = _organisme("Org B")
+        _client(org_a, "Client A", nif_stat="DUP-12")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                _client(org_a, "Doublon A", nif_stat="DUP-12")
+        # La même valeur reste autorisée dans un autre organisme.
+        _client(org_b, "Client B", nif_stat="DUP-12")
+
+    def test_valeurs_vides_directes_deviennent_null(self):
+        org = _organisme()
+        premier = _client(org, "Sans A", nif_stat="")
+        second = _client(org, "Sans B", nif_stat="   ")
+        self.assertIsNone(premier.nif_stat)
+        self.assertIsNone(second.nif_stat)
 
 
 class CommandeClientApiTests(TestCase):

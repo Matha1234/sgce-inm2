@@ -57,7 +57,7 @@ export function CarteDonutLegende({ titre, segments }) {
     <Card sx={{ height: "100%", boxShadow: 1 }}>
       <CardContent>
         <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5 }}>{titre}</Typography>
-        <Stack direction="row" spacing={2} alignItems="center">
+        <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
           <Box sx={{ width: 104, height: 104, position: "relative", flexShrink: 0 }}>
             <ResponsiveContainer>
               <PieChart>
@@ -76,7 +76,7 @@ export function CarteDonutLegende({ titre, segments }) {
           </Box>
           <Stack spacing={0.85} sx={{ minWidth: 0, flex: 1 }}>
             {segments.map((s) => (
-              <Stack direction="row" key={s.label} alignItems="center" spacing={0.75}>
+              <Stack direction="row" key={s.label} spacing={0.75} sx={{ alignItems: "center" }}>
                 <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: s.couleur, flexShrink: 0 }} />
                 <Typography variant="caption" sx={{ flex: 1 }} noWrap>{s.label}</Typography>
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
@@ -126,7 +126,7 @@ export function CarteComparaisonBarres({ titre, groupes }) {
             }}
           >
             {/* Nom de l'atelier + chef */}
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+            <Stack direction="row" sx={{ mb: 1, justifyContent: "space-between", alignItems: "center" }}>
               <Typography variant="body2" sx={{ fontWeight: 750 }}>
                 {g.label}
               </Typography>
@@ -141,7 +141,7 @@ export function CarteComparaisonBarres({ titre, groupes }) {
             <Stack spacing={1}>
               {g.valeurs.map((v) => (
                 <Box key={v.label}>
-                  <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.4 }}>
+                  <Stack direction="row" sx={{ mb: 0.4, justifyContent: "space-between", alignItems: "center" }}>
                     <Typography variant="caption" sx={{ fontWeight: 600, color: v.couleur }}>
                       {v.label}
                     </Typography>
@@ -191,7 +191,7 @@ export function CarteProgressionListe({ titre, lignes, texteVide }) {
           <Stack spacing={1.5}>
             {lignes.map((l) => (
               <Box key={l.label}>
-                <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
+                <Stack direction="row" sx={{ mb: 0.5, justifyContent: "space-between" }}>
                   <Typography variant="caption" noWrap sx={{ maxWidth: "70%" }}>{l.label}</Typography>
                   <Typography variant="caption" sx={{ fontWeight: 700, color: l.couleur }}>{l.pourcentage}%</Typography>
                 </Stack>
@@ -249,9 +249,9 @@ export function CarteEscalier({ titre, data, sousTitre }) {
       <CardContent>
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>{titre}</Typography>
         {sousTitre && <Typography variant="caption" color="text.secondary">{sousTitre}</Typography>}
-        <Stack direction="row" spacing={2} alignItems="flex-end" sx={{ height: 130, mt: 2, overflowX: "auto", pb: 0.5 }}>
+        <Stack direction="row" spacing={2} sx={{ height: 130, mt: 2, overflowX: "auto", pb: 0.5, alignItems: "flex-end" }}>
           {data.map((d) => (
-            <Stack key={d.label} alignItems="center" spacing={0.75} sx={{ height: "100%", justifyContent: "flex-end", minWidth: 56 }}>
+            <Stack key={d.label} spacing={0.75} sx={{ height: "100%", justifyContent: "flex-end", minWidth: 56, alignItems: "center" }}>
               <Chip
                 label={d.valeur} size="small"
                 sx={{ height: 18, fontSize: 10.5, fontWeight: 700, bgcolor: alpha(d.couleur, 0.15), color: d.couleur }}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, IconButton, InputAdornment, keyframes, Paper, Snackbar, Stack,
@@ -26,6 +26,15 @@ import SelecteurLangue from "../components/common/SelecteurLangue";
 import logoInm from "../assets/logo-inm.png";
 
 const CLE_EVENEMENT_AUTH = "sgcfc_evenement_auth";
+
+function lireMessageDeconnexion() {
+  try {
+    const brut = sessionStorage.getItem(CLE_EVENEMENT_AUTH);
+    return brut ? JSON.parse(brut)?.type === "deconnexion" : false;
+  } catch {
+    return false;
+  }
+}
 
 const fadeScale = keyframes`
   from { opacity: 0; transform: scale(0.97); }
@@ -58,34 +67,25 @@ export default function LoginPage() {
   const [motDePasseVisible, setMotDePasseVisible] = useState(false);
   const [erreur, setErreur] = useState("");
   const [enCours, setEnCours] = useState(false);
-  const [messageDeconnexion, setMessageDeconnexion] = useState(false);
+  const [messageDeconnexion, setMessageDeconnexion] = useState(lireMessageDeconnexion);
 
   const [dialogueMotDePasseOublie, setDialogueMotDePasseOublie] = useState(false);
   const [emailReinitialisation, setEmailReinitialisation] = useState("");
   const [envoiReinitialisation, setEnvoiReinitialisation] = useState(false);
   const [reinitialisationEnvoyee, setReinitialisationEnvoyee] = useState(false);
   const [erreurReinitialisation, setErreurReinitialisation] = useState("");
+  const verrouConnexion = useRef(false);
+  const verrouReinitialisation = useRef(false);
+
+  useEffect(() => {
+    sessionStorage.removeItem(CLE_EVENEMENT_AUTH);
+  }, []);
 
   useEffect(() => {
     if (forcerLogin) {
       dispatch(logout());
     }
   }, [forcerLogin, dispatch]);
-
-  useEffect(() => {
-    const brut = sessionStorage.getItem(CLE_EVENEMENT_AUTH);
-    if (brut) {
-      try {
-        const evenement = JSON.parse(brut);
-        if (evenement?.type === "deconnexion") {
-          setMessageDeconnexion(true);
-          sessionStorage.removeItem(CLE_EVENEMENT_AUTH);
-        }
-      } catch {
-        sessionStorage.removeItem(CLE_EVENEMENT_AUTH);
-      }
-    }
-  }, []);
 
   // Redirection auto seulement si déjà connecté, pas pendant une soumission en cours,
   // et pas en mode forcerLogin (lien email / reset)
@@ -96,6 +96,8 @@ export default function LoginPage() {
 
   const gererSoumission = async (evenement) => {
     evenement.preventDefault();
+    if (verrouConnexion.current) return;
+    verrouConnexion.current = true;
     setErreur("");
     setEnCours(true);
     try {
@@ -137,11 +139,15 @@ export default function LoginPage() {
         setErreur(t("login.erreurServeur"));
       }
       setEnCours(false);
+    } finally {
+      verrouConnexion.current = false;
     }
   };
 
   const gererDemandeReinitialisation = async (evenement) => {
     evenement.preventDefault();
+    if (verrouReinitialisation.current) return;
+    verrouReinitialisation.current = true;
     setErreurReinitialisation("");
     setEnvoiReinitialisation(true);
     try {
@@ -156,6 +162,7 @@ export default function LoginPage() {
         setErreurReinitialisation(t("login.erreurEnvoi"));
       }
     } finally {
+      verrouReinitialisation.current = false;
       setEnvoiReinitialisation(false);
     }
   };
@@ -226,7 +233,7 @@ export default function LoginPage() {
       }}
     >
       <Box sx={{ position: "absolute", top: 14, right: 14, zIndex: 3 }}>
-        <Stack direction="row" spacing={1} alignItems="center">
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           {/* Bascule clair / sombre identique à celle de la navbar : le mode
           pilote toute l'application via state.theme.mode. Style aligné sur la
           pastille du sélecteur de langue pour former une paire homogène. */}
@@ -459,7 +466,7 @@ export default function LoginPage() {
           </Box>
 
           {erreur && (
-            <Alert severity="error" sx={{ mb: 1.5, py: 0.2, fontSize: 12.5, borderRadius: 1.5 }}>
+            <Alert id="login-erreur" severity="error" sx={{ mb: 1.5, py: 0.2, fontSize: 12.5, borderRadius: 1.5 }}>
               {erreur}
             </Alert>
           )}
@@ -474,6 +481,8 @@ export default function LoginPage() {
               autoFocus
               required
               autoComplete="username"
+              aria-invalid={Boolean(erreur)}
+              aria-describedby={erreur ? "login-erreur" : undefined}
               sx={{
                 mb: 1.5,
                 "& .MuiOutlinedInput-root": {
@@ -501,6 +510,8 @@ export default function LoginPage() {
               onChange={(e) => setPassword(e.target.value)}
               required
               autoComplete="current-password"
+              aria-invalid={Boolean(erreur)}
+              aria-describedby={erreur ? "login-erreur" : undefined}
               sx={{
                 mb: 0.5,
                 "& .MuiOutlinedInput-root": {
@@ -518,9 +529,11 @@ export default function LoginPage() {
                   endAdornment: (
                     <InputAdornment position="end">
                       <IconButton
+                        type="button"
                         onClick={() => setMotDePasseVisible((v) => !v)}
+                        aria-label={motDePasseVisible ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                        aria-pressed={motDePasseVisible}
                         edge="end"
-                        tabIndex={-1}
                         size="small"
                         sx={{ color: "text.secondary" }}
                       >
@@ -608,13 +621,15 @@ export default function LoginPage() {
         onClose={fermerDialogueMotDePasseOublie}
         fullWidth
         maxWidth="xs"
-        PaperProps={{
-          sx: {
-            borderRadius: 2.5,
-            bgcolor: "background.paper",
-            backgroundImage: "none",
-            border: "1px solid",
-            borderColor: "divider",
+        slotProps={{
+          paper: {
+            sx: {
+              borderRadius: 2.5,
+              bgcolor: "background.paper",
+              backgroundImage: "none",
+              border: "1px solid",
+              borderColor: "divider",
+            },
           },
         }}
       >
@@ -628,24 +643,30 @@ export default function LoginPage() {
             color: "text.primary",
           }}
         >
-          <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <LockResetIcon color="primary" sx={{ fontSize: 22 }} />
             <Typography sx={{ fontWeight: 700, fontSize: 15 }}>
               {t("login.resetTitre")}
             </Typography>
           </Stack>
-          <IconButton onClick={fermerDialogueMotDePasseOublie} size="small" sx={{ color: "text.secondary" }}>
+          <IconButton
+            type="button"
+            onClick={fermerDialogueMotDePasseOublie}
+            aria-label={t("commun.fermer")}
+            size="small"
+            sx={{ color: "text.secondary" }}
+          >
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
         <DialogContent dividers sx={{ px: 2, py: 2, borderColor: "divider" }}>
           {reinitialisationEnvoyee ? (
-            <Stack alignItems="center" spacing={1.25} sx={{ py: 1 }}>
+            <Stack spacing={1.25} sx={{ py: 1, alignItems: "center" }}>
               <MarkEmailReadIcon color="success" sx={{ fontSize: 42 }} />
-              <Typography variant="body2" textAlign="center" sx={{ fontWeight: 600, color: "text.primary" }}>
+              <Typography variant="body2" sx={{ fontWeight: 600, color: "text.primary", textAlign: "center" }}>
                 {t("login.resetEnvoyee")}
               </Typography>
-              <Typography variant="caption" color="text.secondary" textAlign="center">
+              <Typography variant="caption" color="text.secondary" sx={{ textAlign: "center" }}>
                 {t("login.resetEnvoyeeDetail")}
               </Typography>
             </Stack>
@@ -655,6 +676,7 @@ export default function LoginPage() {
                 {t("login.resetIntro")}
               </Typography>
               <TextField
+                label={t("parametres.email")}
                 placeholder={t("login.emailPlaceholder")}
                 type="email"
                 size="small"
@@ -681,7 +703,7 @@ export default function LoginPage() {
                 }}
               />
               {erreurReinitialisation && (
-                <Alert severity="error" sx={{ mt: 1.25, py: 0.25, fontSize: 12.5 }}>
+                <Alert id="reset-erreur" severity="error" sx={{ mt: 1.25, py: 0.25, fontSize: 12.5 }}>
                   {erreurReinitialisation}
                 </Alert>
               )}

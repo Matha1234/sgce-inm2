@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog,
   DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Paper,
@@ -26,8 +26,11 @@ import BoutonExport from "../components/common/BoutonExport";
 import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
+import { peutGererStock as rolePeutGererStock } from "../utils/permissions";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 
@@ -58,6 +61,8 @@ const COULEUR_TEXTE_ETAT = {
   normal: "success.main",
 };
 
+const TYPES_MOUVEMENT_AVEC_DOSSIER = ["RESERVATION", "SORTIE", "LIBERATION"];
+
 const ARTICLE_VIDE = {
   designation: "", emplacement_stock: "", classe_comptable: "CLASSE_6", type_papier: "NON_APPLICABLE",
   type_encre: "", type_film: "", unite: "unité", cout_unitaire: "", seuil_securite: "",
@@ -73,12 +78,16 @@ function normaliser(donnees) {
 export default function StockPage() {
   const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
-  const { afficherSucces, afficherErreur } = useNotifier();
-  const peutGererStock = utilisateur?.role === "ADMIN" || utilisateur?.role === "MAGASINIER";
+  const { afficherSucces } = useNotifier();
+  const peutGererStock = rolePeutGererStock(utilisateur);
 
   const [articles, setArticles] = useState([]);
   const [mouvements, setMouvements] = useState([]);
   const [chargement, setChargement] = useState(true);
+  const [erreurArticles, setErreurArticles] = useState("");
+  // Module 13 : une panne de l'historique ne doit jamais être confondue avec
+  // un historique vide (l'ancien `.catch(() => [])` masquait l'erreur).
+  const [erreurMouvements, setErreurMouvements] = useState("");
   const [recherche, setRecherche] = useState("");
   const [page, setPage] = useState(0);
   const [surPage, setSurPage] = useState(5);
@@ -90,6 +99,8 @@ export default function StockPage() {
   const [articleEnEdition, setArticleEnEdition] = useState(null);
   const [formulaireArticle, setFormulaireArticle] = useState(ARTICLE_VIDE);
   const [enCoursArticle, setEnCoursArticle] = useState(false);
+  const [erreurFormulaireArticle, setErreurFormulaireArticle] = useState("");
+  const [erreursArticle, setErreursArticle] = useState({});
 
   const [dialogueMouvementOuvert, setDialogueMouvementOuvert] = useState(false);
   const [articleSelectionne, setArticleSelectionne] = useState(null);
@@ -97,28 +108,73 @@ export default function StockPage() {
   const [quantiteMouvement, setQuantiteMouvement] = useState("");
   const [dossierMouvementId, setDossierMouvementId] = useState("");
   const [dossiers, setDossiers] = useState([]);
+  const [chargementDossiers, setChargementDossiers] = useState(false);
+  const [erreurDossiers, setErreurDossiers] = useState("");
   const [enCoursMouvement, setEnCoursMouvement] = useState(false);
   const [confirmationMouvement, setConfirmationMouvement] = useState(false);
+  const [erreurFormulaireMouvement, setErreurFormulaireMouvement] = useState("");
+  const [erreursMouvement, setErreursMouvement] = useState({});
+  const verrouArticle = useRef(false);
+  const verrouMouvement = useRef(false);
+  const demandeDossiers = useRef(0);
 
   // Module 3 : historique du coût unitaire, consultable par tout utilisateur
   // authentifié (colonnes d'action rendues même sans droit de gestion).
   const [historique, setHistorique] = useState(null);
 
-  const charger = () => {
+  const charger = useCallback(async () => {
     setChargement(true);
-    Promise.all([
-      listerArticles().then(normaliser).catch(() => { throw new Error("articles"); }),
-      listerMouvements().then(normaliser).catch(() => []),
-    ])
-      .then(([listeArticles, listeMouvements]) => {
-        setArticles(listeArticles);
-        setMouvements(listeMouvements);
-      })
-      .catch(() => afficherErreur(t("stock.erreurChargement")))
-      .finally(() => setChargement(false));
-  };
+    setErreurArticles("");
+    setErreurMouvements("");
+    try {
+      const [resultatArticles, resultatMouvements] = await Promise.allSettled([
+        listerArticles().then(normaliser),
+        listerMouvements().then(normaliser),
+      ]);
+      if (resultatArticles.status === "fulfilled") {
+        setArticles(resultatArticles.value);
+      } else {
+        setErreurArticles(messageErreurApi(resultatArticles.reason, t, {
+          repli: t("stock.erreurChargement"),
+        }));
+      }
+      if (resultatMouvements.status === "fulfilled") {
+        setMouvements(resultatMouvements.value);
+      } else {
+        setErreurMouvements(messageErreurApi(resultatMouvements.reason, t, {
+          repli: t("stock.erreurMouvements"),
+        }));
+      }
+    } finally {
+      setChargement(false);
+    }
+  }, [t]);
 
-  useEffect(() => { charger(); }, []);
+  useEffect(() => {
+    let actif = true;
+    Promise.allSettled([
+      listerArticles().then(normaliser),
+      listerMouvements().then(normaliser),
+    ]).then(([resultatArticles, resultatMouvements]) => {
+      if (!actif) return;
+      if (resultatArticles.status === "fulfilled") {
+        setArticles(resultatArticles.value);
+      } else {
+        setErreurArticles(messageErreurApi(resultatArticles.reason, t, {
+          repli: t("stock.erreurChargement"),
+        }));
+      }
+      if (resultatMouvements.status === "fulfilled") {
+        setMouvements(resultatMouvements.value);
+      } else {
+        setErreurMouvements(messageErreurApi(resultatMouvements.reason, t, {
+          repli: t("stock.erreurMouvements"),
+        }));
+      }
+      setChargement(false);
+    });
+    return () => { actif = false; };
+  }, [t]);
 
   const articlesFiltres = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -152,6 +208,8 @@ export default function StockPage() {
   const ouvrirCreationArticle = () => {
     setArticleEnEdition(null);
     setFormulaireArticle(ARTICLE_VIDE);
+    setErreurFormulaireArticle("");
+    setErreursArticle({});
     setDialogueArticleOuvert(true);
   };
 
@@ -165,10 +223,35 @@ export default function StockPage() {
       cout_unitaire: String(article.cout_unitaire ?? ""), seuil_securite: String(article.seuil_securite ?? ""),
       justification: "",
     });
+    setErreurFormulaireArticle("");
+    setErreursArticle({});
     setDialogueArticleOuvert(true);
   };
 
+  const validerArticle = () => {
+    const erreurs = {};
+    if (!formulaireArticle.designation.trim()) erreurs.designation = t("commun.champObligatoire");
+    else if (formulaireArticle.designation.trim().length > 100) erreurs.designation = t("commun.longueurMaximale", { max: 100 });
+    if (formulaireArticle.emplacement_stock.length > 80) erreurs.emplacement_stock = t("commun.longueurMaximale", { max: 80 });
+    if (!formulaireArticle.unite.trim()) erreurs.unite = t("commun.champObligatoire");
+    else if (formulaireArticle.unite.trim().length > 20) erreurs.unite = t("commun.longueurMaximale", { max: 20 });
+    if (formulaireArticle.type_encre.length > 50) erreurs.type_encre = t("commun.longueurMaximale", { max: 50 });
+    if (formulaireArticle.type_film.length > 50) erreurs.type_film = t("commun.longueurMaximale", { max: 50 });
+    for (const champ of ["cout_unitaire", "seuil_securite"]) {
+      const valeur = Number(formulaireArticle[champ] || 0);
+      if (!Number.isFinite(valeur) || valeur < 0) erreurs[champ] = t("commun.nombreInvalide");
+    }
+    setErreursArticle(erreurs);
+    setErreurFormulaireArticle("");
+    return Object.keys(erreurs).length === 0;
+  };
+
   const gererEnregistrementArticle = async () => {
+    if (verrouArticle.current) return;
+    setErreurFormulaireArticle("");
+    setErreursArticle({});
+    if (!validerArticle()) return;
+    verrouArticle.current = true;
     setEnCoursArticle(true);
     try {
       const donnees = {
@@ -186,28 +269,68 @@ export default function StockPage() {
       setDialogueArticleOuvert(false);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      const premierMessage = donnees ? Object.values(donnees)[0] : null;
-      afficherErreur(Array.isArray(premierMessage) ? premierMessage[0] : premierMessage || t("stock.erreurArticle"));
-    } finally { setEnCoursArticle(false); }
+      const champs = erreursParChamp(err);
+      setErreursArticle(champs);
+      setErreurFormulaireArticle(champs._global || messageErreurApi(err, t, {
+        repli: t("stock.erreurArticle"),
+        inclurePremierChamp: true,
+      }));
+    } finally {
+      verrouArticle.current = false;
+      setEnCoursArticle(false);
+    }
   };
+
+  const chargerDossiers = useCallback(async () => {
+    const demande = ++demandeDossiers.current;
+    setChargementDossiers(true);
+    setErreurDossiers("");
+    try {
+      const liste = normaliser(await listerDossiers());
+      if (demande === demandeDossiers.current) setDossiers(liste);
+    } catch (err) {
+      if (demande === demandeDossiers.current) {
+        setErreurDossiers(messageErreurApi(err, t, { repli: t("stock.erreurDossiers") }));
+      }
+    } finally {
+      if (demande === demandeDossiers.current) setChargementDossiers(false);
+    }
+  }, [t]);
 
   const ouvrirDialogueMouvement = async (article) => {
     setArticleSelectionne(article);
     setTypeMouvement("ENTREE");
     setQuantiteMouvement("");
     setDossierMouvementId("");
+    setErreurFormulaireMouvement("");
+    setErreursMouvement({});
     setDialogueMouvementOuvert(true);
-    try { setDossiers(normaliser(await listerDossiers())); } catch { setDossiers([]); }
+    await chargerDossiers();
+  };
+
+  const validerMouvement = () => {
+    const erreurs = {};
+    const quantite = Number(quantiteMouvement);
+    if (!quantiteMouvement || !Number.isFinite(quantite) || quantite < 0.01) {
+      erreurs.quantite = t("stock.quantiteInvalide");
+    }
+    if (TYPES_MOUVEMENT_AVEC_DOSSIER.includes(typeMouvement) && !dossierMouvementId) {
+      erreurs.dossier = t("stock.dossierObligatoire");
+    }
+    setErreursMouvement(erreurs);
+    setErreurFormulaireMouvement("");
+    return Object.keys(erreurs).length === 0;
+  };
+
+  const demanderMouvement = () => {
+    if (validerMouvement()) setConfirmationMouvement(true);
   };
 
   const gererMouvement = async () => {
+    if (verrouMouvement.current) return;
     setConfirmationMouvement(false);
-    if (!quantiteMouvement || Number(quantiteMouvement) <= 0) return;
-    if (typeMouvement === "SORTIE" && !dossierMouvementId) {
-      afficherErreur(t("stock.sortieDossierObligatoire"));
-      return;
-    }
+    if (!validerMouvement()) return;
+    verrouMouvement.current = true;
     setEnCoursMouvement(true);
     try {
       const payload = {
@@ -215,8 +338,8 @@ export default function StockPage() {
         type_mouvement: typeMouvement,
         quantite: Number(quantiteMouvement),
       };
-      if (typeMouvement === "SORTIE" || typeMouvement === "RESERVATION" || typeMouvement === "LIBERATION") {
-        if (dossierMouvementId) payload.dossier = Number(dossierMouvementId);
+      if (TYPES_MOUVEMENT_AVEC_DOSSIER.includes(typeMouvement)) {
+        payload.dossier = Number(dossierMouvementId);
       }
       await creerMouvement(payload);
       const lib = tRef("stock.mouvements", typeMouvement, LIBELLES_MOUVEMENT);
@@ -226,14 +349,16 @@ export default function StockPage() {
       setDialogueMouvementOuvert(false);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      const extraire = (v) => (Array.isArray(v) ? v[0] : v);
-      if (donnees?.quantite) afficherErreur(extraire(donnees.quantite));
-      else if (donnees?.dossier) afficherErreur(extraire(donnees.dossier));
-      else if (donnees?.detail) afficherErreur(extraire(donnees.detail));
-      else if (typeof donnees === "string") afficherErreur(donnees);
-      else afficherErreur(t("stock.erreurMouvement"));
-    } finally { setEnCoursMouvement(false); }
+      const champs = erreursParChamp(err);
+      setErreursMouvement(champs);
+      setErreurFormulaireMouvement(champs._global || messageErreurApi(err, t, {
+        repli: t("stock.erreurMouvement"),
+        inclurePremierChamp: true,
+      }));
+    } finally {
+      verrouMouvement.current = false;
+      setEnCoursMouvement(false);
+    }
   };
 
   return (
@@ -268,8 +393,8 @@ export default function StockPage() {
         </Card>
       )}
 
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center"
-        sx={{ mb: 1.5, justifyContent: "space-between", flexShrink: 0 }}>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}
+        sx={{ mb: 1.5, alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
         <SearchField valeur={recherche} onChange={(e) => gererRecherche(e.target.value)}
           placeholder={t("stock.recherche")}
           largeur={400} sx={{ mb: 0, flexGrow: 1, maxWidth: 400 }} />
@@ -331,10 +456,21 @@ export default function StockPage() {
         )}
       </Stack>
 
+      {erreurArticles && (
+        <Alert
+          severity="error"
+          sx={{ mb: 1.5 }}
+          action={<Button color="inherit" size="small" onClick={charger}>{t("commun.reessayer")}</Button>}
+        >
+          {erreurArticles}
+        </Alert>
+      )}
+
       {chargement ? (
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}><CircularProgress /></Box>
       ) : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
+          {(!erreurArticles || articles.length > 0) && (
           <TableContainer ref={refCadreArticles} sx={{ maxHeight: hauteurCadreArticles ?? 320, overflow: "auto" }}>
                         <Table stickyHeader size="small">
               <TableHead>
@@ -503,7 +639,7 @@ export default function StockPage() {
                       {/* Actions : l'historique est ouvert à tous, la gestion
                           de stock reste réservée au Magasinier et à l'Admin */}
                       <TableCell align="center">
-                        <Stack direction="row" spacing={0.5} justifyContent="center">
+                        <Stack direction="row" spacing={0.5} sx={{ justifyContent: "center" }}>
                           <Tooltip title={t("stock.historiquePrix")}>
                             <IconButton
                               size="small"
@@ -546,7 +682,7 @@ export default function StockPage() {
                     </TableRow>
                   );
                 })}
-                {articlesPaginees.length === 0 && (
+                {articlesPaginees.length === 0 && !erreurArticles && (
                   <TableRow>
                     <TableCell
                       colSpan={8}
@@ -562,8 +698,9 @@ export default function StockPage() {
               </TableBody>
             </Table>
           </TableContainer>
+          )}
 
-          {articlesFiltres.length > 0 && (
+          {articlesFiltres.length > 0 && !erreurArticles && (
             <PaginationBar
               compte={articlesFiltres.length}
               page={page}
@@ -574,12 +711,25 @@ export default function StockPage() {
           )}
 
           <Box sx={{ borderTop: "1px solid", borderColor: "divider" }}>
-            <Stack direction="row" alignItems="center" spacing={1.25}
-              sx={{ px: 2, py: 1, bgcolor: "background.default" }}>
+            <Stack direction="row" spacing={1.25}
+              sx={{ px: 2, py: 1, bgcolor: "background.default", alignItems: "center" }}>
               <HistoryIcon color="primary" fontSize="small" />
               <Typography variant="h6" sx={{ fontWeight: 700, fontSize: 14 }}>{t("stock.mouvementsTitre")}</Typography>
               <Chip label={`${mouvements.length}`} size="small" variant="outlined" sx={{ height: 20, fontSize: 11 }} />
             </Stack>
+            {erreurMouvements && (
+              <Alert
+                severity="error"
+                sx={{ mx: 2, mb: 1 }}
+                action={(
+                  <Button color="inherit" size="small" onClick={charger}>
+                    {t("commun.reessayer")}
+                  </Button>
+                )}
+              >
+                {erreurMouvements}
+              </Alert>
+            )}
             <TableContainer ref={refCadreMouvements} sx={{ maxHeight: hauteurCadreMouvements ?? 320, overflow: "auto" }}>
               <Table stickyHeader size="small">
                 <TableHead>
@@ -619,7 +769,7 @@ export default function StockPage() {
                       <TableCell align="center" sx={{ py: 0.6 }}>{mouvement.valide_par_nom || VALEUR_VIDE}</TableCell>
                     </TableRow>
                   ))}
-                  {mouvements.length === 0 && (
+                  {mouvements.length === 0 && !erreurMouvements && (
                     <TableRow>
                       <TableCell colSpan={6} align="center" sx={{ py: 3, color: "text.secondary" }}>
                         {t("stock.aucunMouvement")}
@@ -642,60 +792,75 @@ export default function StockPage() {
         </Paper>
       )}
 
-      <Dialog open={dialogueArticleOuvert} onClose={() => setDialogueArticleOuvert(false)} fullWidth maxWidth="xs">
+      <Dialog open={dialogueArticleOuvert} onClose={() => !enCoursArticle && setDialogueArticleOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {articleEnEdition ? t("stock.modifierArticle") : t("stock.nouvelArticleTitre")}
-          <IconButton onClick={() => setDialogueArticleOuvert(false)} size="small"><CloseIcon fontSize="small" /></IconButton>
+          <IconButton onClick={() => setDialogueArticleOuvert(false)} size="small" disabled={enCoursArticle}><CloseIcon fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
+            {erreurFormulaireArticle && (
+              <Alert severity="error" onClose={() => setErreurFormulaireArticle("")}>{erreurFormulaireArticle}</Alert>
+            )}
             <TextField label={t("stock.designation")} value={formulaireArticle.designation}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, designation: e.target.value }))}
-              fullWidth required helperText={t("stock.designationHelper")} />
+              fullWidth required disabled={enCoursArticle} error={Boolean(erreursArticle.designation)}
+              helperText={erreursArticle.designation || t("stock.designationHelper")} slotProps={{ htmlInput: { maxLength: 100 } }} />
             <TextField label={t("stock.emplacementLabel")} value={formulaireArticle.emplacement_stock}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, emplacement_stock: e.target.value }))}
-              fullWidth helperText={t("stock.emplacementHelper")} />
+              fullWidth disabled={enCoursArticle} error={Boolean(erreursArticle.emplacement_stock)}
+              helperText={erreursArticle.emplacement_stock || t("stock.emplacementHelper")} slotProps={{ htmlInput: { maxLength: 80 } }} />
             <Stack direction="row" spacing={2}>
               <TextField select label={t("stock.colonnes.classeComptable")} value={formulaireArticle.classe_comptable}
-                onChange={(e) => setFormulaireArticle((f) => ({ ...f, classe_comptable: e.target.value }))} fullWidth>
+                onChange={(e) => setFormulaireArticle((f) => ({ ...f, classe_comptable: e.target.value }))}
+                fullWidth disabled={enCoursArticle}>
                 {Object.keys(LIBELLES_CLASSE).map((code) => (
                   <MenuItem key={code} value={code}>{tRef("stock.classes", code, LIBELLES_CLASSE)}</MenuItem>
                 ))}
               </TextField>
               <TextField label={t("stock.uniteColonne")} value={formulaireArticle.unite}
-                onChange={(e) => setFormulaireArticle((f) => ({ ...f, unite: e.target.value }))} fullWidth />
+                onChange={(e) => setFormulaireArticle((f) => ({ ...f, unite: e.target.value }))}
+                fullWidth required disabled={enCoursArticle} error={Boolean(erreursArticle.unite)}
+                helperText={erreursArticle.unite} slotProps={{ htmlInput: { maxLength: 20 } }} />
             </Stack>
             <TextField select label={t("stock.typePapierLabel")} value={formulaireArticle.type_papier}
-              onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_papier: e.target.value }))} fullWidth>
+              onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_papier: e.target.value }))}
+              fullWidth disabled={enCoursArticle}>
               {Object.keys(LIBELLES_PAPIER).map((code) => (
                 <MenuItem key={code} value={code}>{tRef("typesPapier", code, LIBELLES_PAPIER)}</MenuItem>
               ))}
             </TextField>
             <Stack direction="row" spacing={2}>
               <TextField label={t("stock.typeEncreLabel")} value={formulaireArticle.type_encre}
-                onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_encre: e.target.value }))} fullWidth />
+                onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_encre: e.target.value }))}
+                fullWidth disabled={enCoursArticle} error={Boolean(erreursArticle.type_encre)}
+                helperText={erreursArticle.type_encre} slotProps={{ htmlInput: { maxLength: 50 } }} />
               <TextField label={t("stock.typeFilmLabel")} value={formulaireArticle.type_film}
-                onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_film: e.target.value }))} fullWidth />
+                onChange={(e) => setFormulaireArticle((f) => ({ ...f, type_film: e.target.value }))}
+                fullWidth disabled={enCoursArticle} error={Boolean(erreursArticle.type_film)}
+                helperText={erreursArticle.type_film} slotProps={{ htmlInput: { maxLength: 50 } }} />
             </Stack>
             <Stack direction="row" spacing={2}>
               <TextField label={t("stock.coutUnitaire")} type="number" value={formulaireArticle.cout_unitaire}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, cout_unitaire: e.target.value }))}
-                fullWidth slotProps={{ htmlInput: { min: 0 } }} />
+                fullWidth disabled={enCoursArticle} error={Boolean(erreursArticle.cout_unitaire)}
+                helperText={erreursArticle.cout_unitaire} slotProps={{ htmlInput: { min: 0, step: 0.01 } }} />
               <TextField label={t("stock.seuilSecurite")} type="number" value={formulaireArticle.seuil_securite}
                 onChange={(e) => setFormulaireArticle((f) => ({ ...f, seuil_securite: e.target.value }))}
-                fullWidth slotProps={{ htmlInput: { min: 0 } }} />
+                fullWidth disabled={enCoursArticle} error={Boolean(erreursArticle.seuil_securite)}
+                helperText={erreursArticle.seuil_securite} slotProps={{ htmlInput: { min: 0, step: 0.01 } }} />
             </Stack>
             <TextField
               label={t("historique.justificationLabel")}
               helperText={t("historique.justificationAide")}
               value={formulaireArticle.justification}
               onChange={(e) => setFormulaireArticle((f) => ({ ...f, justification: e.target.value }))}
-              fullWidth multiline minRows={2}
+              fullWidth multiline minRows={2} disabled={enCoursArticle}
             />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueArticleOuvert(false)}>{t("commun.annuler")}</Button>
+          <Button onClick={() => setDialogueArticleOuvert(false)} disabled={enCoursArticle}>{t("commun.annuler")}</Button>
           <Button variant="contained" onClick={gererEnregistrementArticle}
             disabled={enCoursArticle || !formulaireArticle.designation.trim()}
             startIcon={enCoursArticle ? <CircularProgress size={16} color="inherit" /> : undefined}>
@@ -704,13 +869,16 @@ export default function StockPage() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={dialogueMouvementOuvert} onClose={() => setDialogueMouvementOuvert(false)} fullWidth maxWidth="xs">
+      <Dialog open={dialogueMouvementOuvert} onClose={() => !enCoursMouvement && setDialogueMouvementOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("stock.dialogueMouvementTitre", { nom: articleSelectionne?.designation })}
-          <IconButton onClick={() => setDialogueMouvementOuvert(false)} size="small"><CloseIcon fontSize="small" /></IconButton>
+          <IconButton onClick={() => setDialogueMouvementOuvert(false)} size="small" disabled={enCoursMouvement}><CloseIcon fontSize="small" /></IconButton>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
+            {erreurFormulaireMouvement && (
+              <Alert severity="error" onClose={() => setErreurFormulaireMouvement("")}>{erreurFormulaireMouvement}</Alert>
+            )}
             <Alert severity="info">
               {t("stock.stockPhysique")}{" "}
               <strong>
@@ -734,34 +902,48 @@ export default function StockPage() {
               </strong>
             </Alert>
             <TextField select label={t("stock.typeMouvementLabel")} fullWidth value={typeMouvement}
-              onChange={(e) => setTypeMouvement(e.target.value)}>
+              disabled={enCoursMouvement} error={Boolean(erreursMouvement.type_mouvement)}
+              helperText={erreursMouvement.type_mouvement}
+              onChange={(e) => { setTypeMouvement(e.target.value); setErreursMouvement({}); }}>
               <MenuItem value="ENTREE">{t("stock.entreeDetail")}</MenuItem>
               <MenuItem value="RESERVATION">{t("stock.reservationDetail")}</MenuItem>
               <MenuItem value="SORTIE">{t("stock.sortieDetail")}</MenuItem>
               <MenuItem value="LIBERATION">{t("stock.liberationDetail")}</MenuItem>
             </TextField>
-            {(typeMouvement === "SORTIE" || typeMouvement === "RESERVATION" || typeMouvement === "LIBERATION") && (
+            {TYPES_MOUVEMENT_AVEC_DOSSIER.includes(typeMouvement) && (
               <TextField select label={t("stock.dossierLie")} value={dossierMouvementId}
-                onChange={(e) => setDossierMouvementId(e.target.value)} fullWidth required={typeMouvement === "SORTIE"}
-                helperText={typeMouvement === "SORTIE"
-                  ? t("stock.sortieDossierObligatoireDetail")
-                  : typeMouvement === "LIBERATION"
-                  ? t("stock.liberationDossierRecommande")
-                  : t("stock.reservationDossierRecommande")}>
-                <MenuItem value="">{typeMouvement === "SORTIE" ? t("stock.choisirDossier") : t("stock.sansDossier")}</MenuItem>
+                onChange={(e) => setDossierMouvementId(e.target.value)} fullWidth required
+                disabled={enCoursMouvement || chargementDossiers} error={Boolean(erreursMouvement.dossier)}
+                helperText={erreursMouvement.dossier || (!chargementDossiers && !erreurDossiers && dossiers.length === 0
+                  ? t("stock.aucunDossier")
+                  : t("stock.dossierObligatoireDetail"))}>
+                <MenuItem value="">{t("stock.choisirDossier")}</MenuItem>
                 {dossiers.map((d) => (
                   <MenuItem key={d.id} value={d.id}>{d.numero_dossier} — {d.commande_numero || d.statut_production}</MenuItem>
                 ))}
               </TextField>
             )}
+            {chargementDossiers && (
+              <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                <CircularProgress size={16} />
+                <Typography variant="body2" color="text.secondary">{t("commun.chargement")}</Typography>
+              </Stack>
+            )}
+            {erreurDossiers && (
+              <Alert severity="error" action={<Button size="small" color="inherit" onClick={chargerDossiers} disabled={chargementDossiers}>{t("commun.reessayer")}</Button>}>
+                {erreurDossiers}
+              </Alert>
+            )}
             <TextField label={t("stock.quantite")} type="number" fullWidth value={quantiteMouvement}
-              onChange={(e) => setQuantiteMouvement(e.target.value)} slotProps={{ htmlInput: { min: 1 } }} />
+              disabled={enCoursMouvement} error={Boolean(erreursMouvement.quantite)}
+              helperText={erreursMouvement.quantite}
+              onChange={(e) => setQuantiteMouvement(e.target.value)} slotProps={{ htmlInput: { min: 0.01, step: 0.01 } }} />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueMouvementOuvert(false)}>{t("commun.annuler")}</Button>
-          <Button variant="contained" onClick={() => setConfirmationMouvement(true)}
-            disabled={enCoursMouvement || !quantiteMouvement || Number(quantiteMouvement) <= 0}
+          <Button onClick={() => setDialogueMouvementOuvert(false)} disabled={enCoursMouvement}>{t("commun.annuler")}</Button>
+          <Button variant="contained" onClick={demanderMouvement}
+            disabled={enCoursMouvement || !quantiteMouvement || Number(quantiteMouvement) < 0.01 || (TYPES_MOUVEMENT_AVEC_DOSSIER.includes(typeMouvement) && !dossierMouvementId)}
             startIcon={enCoursMouvement ? <CircularProgress size={16} color="inherit" /> : undefined}>
             {enCoursMouvement ? t("commun.enregistrement") : t("commun.enregistrer")}
           </Button>

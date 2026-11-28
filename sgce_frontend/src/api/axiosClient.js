@@ -2,6 +2,7 @@ import axios from "axios";
 
 import store from "../store/store";
 import { logout, setTokens } from "../store/authSlice";
+import { analyserErreurApi } from "../utils/erreursApi";
 
 export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api";
 
@@ -50,6 +51,13 @@ let refreshEnCours = null;
 axiosClient.interceptors.response.use(
   (response) => response,
   async (error) => {
+    // Module 13 : description normalisée disponible partout (statut, type,
+    // erreurs de champ) sans que l'intercepteur n'affiche quoi que ce soit.
+    // Les écrans décident du rendu via utils/erreursApi.
+    if (error && !error.analyseApi) {
+      error.analyseApi = analyserErreurApi(error);
+    }
+
     const requeteOriginale = error.config;
     const statut = error.response?.status;
     const estErreur401 = statut === 401;

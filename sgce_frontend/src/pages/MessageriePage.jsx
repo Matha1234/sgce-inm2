@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Autocomplete, Avatar, Badge, Box, Button, Chip, CircularProgress, Dialog,
   DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment,
@@ -11,8 +11,10 @@ import InboxIcon from "@mui/icons-material/Inbox";
 import SendIcon from "@mui/icons-material/Send";
 import SearchIcon from "@mui/icons-material/Search";
 import ReplyIcon from "@mui/icons-material/Reply";
+import RefreshIcon from "@mui/icons-material/Refresh";
 import MailOutlineIcon from "@mui/icons-material/MailOutlined";
 import { useSelector } from "react-redux";
+import { useSearchParams } from "react-router-dom";
 import { alpha } from "@mui/material/styles";
 
 import {
@@ -25,9 +27,10 @@ import { formaterDateCourte, formaterHeure } from "../i18n/formatters";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { useNotifier } from "../components/common/Notifier";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 
 function normaliser(donnees) {
-  return Array.isArray(donnees) ? donnees : donnees.results || [];
+  return Array.isArray(donnees) ? donnees : donnees?.results || [];
 }
 
 // Palette stable dérivée du nom, pour donner à chaque correspondant un avatar
@@ -43,8 +46,10 @@ function couleurDepuisNom(nom) {
 
 export default function MessageriePage() {
   const { utilisateur } = useSelector((state) => state.auth);
-  const { afficherSucces } = useNotifier();
+  const { afficherSucces, afficherErreur } = useNotifier();
   const { t, tRef, locale } = useLangue();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const messageCibleId = searchParams.get("message");
 
   // Date relative affichée dans la liste et dans le message ouvert :
   // « Aujourd'hui à 14:35 », « Hier à 09:10 », sinon date courte.
@@ -65,6 +70,8 @@ export default function MessageriePage() {
   const [envoyes, setEnvoyes] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
+  const [erreurRecus, setErreurRecus] = useState("");
+  const [erreurEnvoyes, setErreurEnvoyes] = useState("");
   const [recherche, setRecherche] = useState("");
 
   const [messageOuvert, setMessageOuvert] = useState(null);
@@ -75,42 +82,93 @@ export default function MessageriePage() {
   const [contenu, setContenu] = useState("");
   const [envoiEnCours, setEnvoiEnCours] = useState(false);
   const [erreurEnvoi, setErreurEnvoi] = useState("");
+  const [erreursEnvoi, setErreursEnvoi] = useState({});
+  const [chargementAnnuaire, setChargementAnnuaire] = useState(false);
+  const [erreurAnnuaire, setErreurAnnuaire] = useState("");
   const [messageASupprimer, setMessageASupprimer] = useState(null);
+  const [suppressionEnCours, setSuppressionEnCours] = useState(false);
+  const verrouEnvoi = useRef(false);
+  const verrouSuppression = useRef(false);
+  const verrouLecture = useRef(new Set());
+  const demandeAnnuaire = useRef(0);
+  const demandeChargement = useRef(0);
+  const requeteAnnuaireEnCours = useRef(false);
 
-  const charger = async () => {
+  const charger = useCallback(async () => {
+    const demande = ++demandeChargement.current;
     setChargement(true);
     setErreur("");
+    setErreurRecus("");
+    setErreurEnvoyes("");
     try {
-      const [r, e] = await Promise.all([listerMessagesRecus(), listerMessagesEnvoyes()]);
-      setRecus(normaliser(r));
-      setEnvoyes(normaliser(e));
-    } catch {
-      setErreur(t("messagerie.erreurChargement"));
+      const [r, e] = await Promise.allSettled([listerMessagesRecus(), listerMessagesEnvoyes()]);
+      if (demande !== demandeChargement.current) return false;
+      if (r.status === "fulfilled") setRecus(normaliser(r.value));
+      else setErreurRecus(messageErreurApi(r.reason, t, { repli: t("messagerie.erreurChargement") }));
+      if (e.status === "fulfilled") setEnvoyes(normaliser(e.value));
+      else setErreurEnvoyes(messageErreurApi(e.reason, t, { repli: t("messagerie.erreurChargement") }));
+      return r.status === "fulfilled" || e.status === "fulfilled";
     } finally {
-      setChargement(false);
+      if (demande === demandeChargement.current) setChargement(false);
     }
-  };
+  }, [t]);
 
   useEffect(() => {
-    charger();
-  }, []);
+    let actif = true;
+    const demande = ++demandeChargement.current;
+    Promise.allSettled([listerMessagesRecus(), listerMessagesEnvoyes()])
+      .then(([r, e]) => {
+        if (!actif || demande !== demandeChargement.current) return;
+        if (r.status === "fulfilled") {
+          setRecus(normaliser(r.value));
+          setErreurRecus("");
+        } else {
+          setErreurRecus(messageErreurApi(r.reason, t, { repli: t("messagerie.erreurChargement") }));
+        }
+        if (e.status === "fulfilled") {
+          setEnvoyes(normaliser(e.value));
+          setErreurEnvoyes("");
+        } else {
+          setErreurEnvoyes(messageErreurApi(e.reason, t, { repli: t("messagerie.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (actif && demande === demandeChargement.current) setChargement(false);
+      });
+    return () => {
+      actif = false;
+      if (demande === demandeChargement.current) demandeChargement.current += 1;
+    };
+  }, [t]);
 
-  const assurerAnnuaireCharge = async () => {
+  const assurerAnnuaireCharge = useCallback(async () => {
     if (annuaire.length > 0) return annuaire;
+    if (requeteAnnuaireEnCours.current) return [];
+    requeteAnnuaireEnCours.current = true;
+    const demande = ++demandeAnnuaire.current;
+    setChargementAnnuaire(true);
+    setErreurAnnuaire("");
     try {
       const donnees = await listerAnnuaire();
       const liste = normaliser(donnees).filter((u) => u.id !== utilisateur?.id);
-      setAnnuaire(liste);
+      if (demande === demandeAnnuaire.current) setAnnuaire(liste);
       return liste;
-    } catch {
-      setErreurEnvoi(t("messagerie.erreurAnnuaire"));
+    } catch (err) {
+      if (demande === demandeAnnuaire.current) {
+        setErreurAnnuaire(messageErreurApi(err, t, { repli: t("messagerie.erreurAnnuaire") }));
+      }
       return [];
+    } finally {
+      requeteAnnuaireEnCours.current = false;
+      if (demande === demandeAnnuaire.current) setChargementAnnuaire(false);
     }
-  };
+  }, [annuaire, t, utilisateur?.id]);
 
   const ouvrirDialogueNouveauMessage = async () => {
     setDialogueOuvert(true);
     setErreurEnvoi("");
+    setErreursEnvoi({});
+    setErreurAnnuaire("");
     setDestinataire(null);
     setObjet("");
     setContenu("");
@@ -119,6 +177,8 @@ export default function MessageriePage() {
 
   const gererRepondre = async (message) => {
     setErreurEnvoi("");
+    setErreursEnvoi({});
+    setErreurAnnuaire("");
     setObjet(message.objet ? t("messagerie.reponsePrefixe", { objet: message.objet }) : "");
     setContenu("");
     const liste = await assurerAnnuaireCharge();
@@ -130,12 +190,15 @@ export default function MessageriePage() {
   };
 
   const gererEnvoi = async () => {
+    if (verrouEnvoi.current) return;
     if (!destinataire || !contenu.trim()) {
       setErreurEnvoi(t("messagerie.erreurValidation"));
       return;
     }
+    verrouEnvoi.current = true;
     setEnvoiEnCours(true);
     setErreurEnvoi("");
+    setErreursEnvoi({});
     try {
       await envoyerMessage({ destinataire: destinataire.id, objet, contenu });
       afficherSucces(t("messagerie.succesEnvoi"));
@@ -144,61 +207,142 @@ export default function MessageriePage() {
       setObjet("");
       setContenu("");
       charger();
+      setMessageOuvert(null);
+      setSearchParams({}, { replace: true });
       setOnglet(1);
-    } catch {
-      setErreurEnvoi(t("messagerie.erreurEnvoi"));
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      setErreursEnvoi(champs);
+      setErreurEnvoi(champs._global || messageErreurApi(err, t, {
+        repli: t("messagerie.erreurEnvoi"),
+      }));
     } finally {
+      verrouEnvoi.current = false;
       setEnvoiEnCours(false);
     }
   };
 
-  const gererOuvrirMessage = async (message, estRecu) => {
-    setMessageOuvert(message);
-    if (estRecu && !message.lu) {
-      try {
-        await marquerMessageLu(message.id);
-        setRecus((liste) => liste.map((m) => (m.id === message.id ? { ...m, lu: true } : m)));
-      } catch {
-        // pas bloquant
-      }
+  const marquerLu = useCallback(async (message) => {
+    if (!message || message.lu || verrouLecture.current.has(message.id)) return;
+    verrouLecture.current.add(message.id);
+    try {
+      await marquerMessageLu(message.id);
+      setRecus((liste) => liste.map((m) => (m.id === message.id ? { ...m, lu: true } : m)));
+      setMessageOuvert((actuel) => (
+        actuel?.id === message.id ? { ...actuel, lu: true } : actuel
+      ));
+    } catch (err) {
+      afficherErreur(messageErreurApi(err, t, { repli: t("messagerie.erreurLecture") }));
+    } finally {
+      verrouLecture.current.delete(message.id);
     }
-  };
+  }, [afficherErreur, t]);
+
+  const gererOuvrirMessage = useCallback(async (message, estRecu) => {
+    setSearchParams({}, { replace: true });
+    setMessageOuvert(message);
+    if (estRecu) await marquerLu(message);
+  }, [marquerLu, setSearchParams]);
+
+  const cibleMessage = useMemo(() => {
+    if (!messageCibleId) return null;
+    const id = String(messageCibleId);
+    const recu = recus.find((message) => String(message.id) === id);
+    if (recu) return { message: recu, estRecu: true };
+    const envoye = envoyes.find((message) => String(message.id) === id);
+    return envoye ? { message: envoye, estRecu: false } : null;
+  }, [envoyes, messageCibleId, recus]);
+  const ongletAffiche = cibleMessage ? (cibleMessage.estRecu ? 0 : 1) : onglet;
+  const messageAffiche = cibleMessage?.message || messageOuvert;
+  const erreurCible = !chargement && messageCibleId && !cibleMessage
+    && !erreur && !erreurRecus && !erreurEnvoyes
+    ? t("messagerie.messageIntrouvable")
+    : "";
+
+  useEffect(() => {
+    const message = cibleMessage?.message;
+    if (
+      chargement ||
+      !cibleMessage?.estRecu ||
+      !message ||
+      message.lu ||
+      verrouLecture.current.has(message.id)
+    ) {
+      return undefined;
+    }
+
+    let actif = true;
+    verrouLecture.current.add(message.id);
+    marquerMessageLu(message.id)
+      .then(() => {
+        if (!actif) return;
+        setRecus((liste) => liste.map((m) => (m.id === message.id ? { ...m, lu: true } : m)));
+        setMessageOuvert((actuel) => (
+          actuel?.id === message.id ? { ...actuel, lu: true } : actuel
+        ));
+      })
+      .catch((err) => {
+        if (actif) {
+          afficherErreur(messageErreurApi(err, t, { repli: t("messagerie.erreurLecture") }));
+        }
+      })
+      .finally(() => {
+        verrouLecture.current.delete(message.id);
+      });
+
+    return () => {
+      actif = false;
+    };
+  }, [afficherErreur, chargement, cibleMessage, t]);
 
   const gererSuppression = async (evenement, id) => {
     evenement.stopPropagation();
-    setMessageASupprimer(id);
+    if (!verrouSuppression.current) setMessageASupprimer(id);
   };
 
   const confirmerSuppression = async () => {
     const id = messageASupprimer;
-    if (!id) return;
-    setMessageASupprimer(null);
+    if (!id || verrouSuppression.current) return;
+    verrouSuppression.current = true;
+    setSuppressionEnCours(true);
+    setErreur("");
     try {
       await supprimerMessage(id);
       afficherSucces(t("messagerie.succesSuppression"));
+      setMessageASupprimer(null);
       setRecus((liste) => liste.filter((m) => m.id !== id));
       setEnvoyes((liste) => liste.filter((m) => m.id !== id));
-      if (messageOuvert?.id === id) setMessageOuvert(null);
-    } catch {
-      setErreur(t("messagerie.erreurSuppression"));
+      if (messageAffiche?.id === id) {
+        setMessageOuvert(null);
+        setSearchParams({}, { replace: true });
+      }
+    } catch (err) {
+      const message = messageErreurApi(err, t, { repli: t("messagerie.erreurSuppression") });
+      setErreur(message);
+      afficherErreur(message);
+    } finally {
+      verrouSuppression.current = false;
+      setSuppressionEnCours(false);
     }
   };
 
   const nombreNonLus = recus.filter((m) => !m.lu).length;
 
   const listeAffichee = useMemo(() => {
-    const base = onglet === 0 ? recus : envoyes;
+    const base = ongletAffiche === 0 ? recus : envoyes;
     const termes = recherche.trim().toLowerCase();
     if (!termes) return base;
     return base.filter((m) => {
-      const correspondant = onglet === 0 ? m.expediteur_nom : m.destinataire_nom;
+      const correspondant = ongletAffiche === 0 ? m.expediteur_nom : m.destinataire_nom;
       return (
         (correspondant || "").toLowerCase().includes(termes) ||
         (m.objet || "").toLowerCase().includes(termes) ||
         (m.contenu || "").toLowerCase().includes(termes)
       );
     });
-  }, [onglet, recus, envoyes, recherche]);
+  }, [ongletAffiche, recus, envoyes, recherche]);
+
+  const erreurOnglet = ongletAffiche === 0 ? erreurRecus : erreurEnvoyes;
 
   if (chargement) {
     return (
@@ -226,20 +370,49 @@ export default function MessageriePage() {
         taillePastille={28}
         titreVariant="h6"
         action={
-          <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={ouvrirDialogueNouveauMessage}>
-            {t("messagerie.nouveauMessage")}
-          </Button>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<RefreshIcon />}
+              onClick={charger}
+              disabled={chargement}
+            >
+              {t("messagerie.actualiser")}
+            </Button>
+            <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={ouvrirDialogueNouveauMessage}>
+              {t("messagerie.nouveauMessage")}
+            </Button>
+          </Stack>
         }
       />
 
-      {erreur && <Alert severity="warning" sx={{ mb: 3 }}>{erreur}</Alert>}
+      {(erreurRecus || erreurEnvoyes) && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={charger} disabled={chargement}>
+              {t("commun.reessayer")}
+            </Button>
+          }
+        >
+          {[...new Set([erreurRecus, erreurEnvoyes].filter(Boolean))].join(" ")}
+        </Alert>
+      )}
+      {(erreur || erreurCible) && (
+        <Alert severity="error" sx={{ mb: 3 }}>
+          {erreur || erreurCible}
+        </Alert>
+      )}
 
-      <Stack direction={{ xs: "column", md: "row" }} spacing={3} alignItems="flex-start">
+      <Stack direction={{ xs: "column", md: "row" }} spacing={3} sx={{ alignItems: "flex-start" }}>
         {/* Colonne gauche : onglets, recherche et liste des messages */}
         <Box sx={{ width: { xs: "100%", md: 380 }, bgcolor: "background.paper", borderRadius: 2, boxShadow: 1, overflow: "hidden" }}>
           <Tabs
-            value={onglet}
+            value={ongletAffiche}
             onChange={(e, v) => {
+              setSearchParams({}, { replace: true });
               setOnglet(v);
               setRecherche("");
             }}
@@ -258,6 +431,7 @@ export default function MessageriePage() {
               sx={{ bgcolor: "background.paper" }}
               slotProps={{
                 input: {
+                  "aria-label": t("messagerie.recherche"),
                   startAdornment: (
                     <InputAdornment position="start">
                       <SearchIcon fontSize="small" color="disabled" />
@@ -269,24 +443,25 @@ export default function MessageriePage() {
           </Box>
           <Divider />
           <List sx={{ maxHeight: 520, overflowY: "auto", p: 0 }}>
-            {listeAffichee.length === 0 && (
+            {listeAffichee.length === 0 && !erreur && !erreurOnglet && (
               <Box sx={{ p: 4, textAlign: "center" }}>
                 <InboxIcon sx={{ fontSize: 34, color: "text.disabled", mb: 1 }} />
                 <Typography variant="body2" color="text.secondary">
                   {recherche
                     ? t("messagerie.aucunResultat")
-                    : onglet === 0 ? t("messagerie.aucunRecu") : t("messagerie.aucunEnvoye")}
+                    : ongletAffiche === 0 ? t("messagerie.aucunRecu") : t("messagerie.aucunEnvoye")}
                 </Typography>
               </Box>
             )}
             {listeAffichee.map((message) => {
-              const correspondant = onglet === 0 ? message.expediteur_nom : message.destinataire_nom;
-              const nonLu = onglet === 0 && !message.lu;
+              const correspondant = ongletAffiche === 0 ? message.expediteur_nom : message.destinataire_nom;
+              const nonLu = ongletAffiche === 0 && !message.lu;
               return (
                 <ListItemButton
                   key={message.id}
-                  selected={messageOuvert?.id === message.id}
-                  onClick={() => gererOuvrirMessage(message, onglet === 0)}
+                  selected={messageAffiche?.id === message.id}
+                  aria-label={`${t("navbar.ouvrirMessage")} : ${correspondant} — ${message.objet || message.contenu}`}
+                  onClick={() => gererOuvrirMessage(message, ongletAffiche === 0)}
                   sx={{
                     alignItems: "flex-start",
                     gap: 1.25,
@@ -331,7 +506,9 @@ export default function MessageriePage() {
                     <IconButton
                       size="small"
                       className="bouton-supprimer-message"
+                      aria-label={t("messagerie.supprimerCeMessage")}
                       onClick={(e) => gererSuppression(e, message.id)}
+                      disabled={suppressionEnCours}
                       sx={{ opacity: { xs: 1, sm: 0 }, transition: "opacity 0.15s", mt: 0.25 }}
                     >
                       <DeleteOutlineIcon fontSize="small" />
@@ -345,55 +522,62 @@ export default function MessageriePage() {
 
         {/* Colonne droite : lecture du message sélectionné */}
         <Box sx={{ flexGrow: 1, width: "100%", bgcolor: "background.paper", borderRadius: 2, boxShadow: 1, p: { xs: 2.5, sm: 3.5 }, minHeight: 440 }}>
-          {!messageOuvert && (
-            <Stack alignItems="center" justifyContent="center" sx={{ height: 380 }} spacing={1.5}>
+          {!messageAffiche && (
+            <Stack spacing={1.5} sx={{ height: 380, alignItems: "center", justifyContent: "center" }}>
               <PastilleIcone icone={<InboxIcon sx={{ fontSize: 24 }} />} taille={56} />
               <Typography color="text.secondary">{t("messagerie.selectionMessage")}</Typography>
             </Stack>
           )}
-          {messageOuvert && (
+          {messageAffiche && (
             <Box>
               <Stack
                 direction={{ xs: "column", sm: "row" }}
-                justifyContent="space-between"
-                alignItems={{ xs: "flex-start", sm: "flex-start" }}
                 spacing={2}
+                sx={{
+                  justifyContent: "space-between",
+                  alignItems: { xs: "flex-start", sm: "flex-start" },
+                }}
               >
-                <Stack direction="row" spacing={2} alignItems="flex-start" sx={{ minWidth: 0 }}>
+                <Stack direction="row" spacing={2} sx={{ minWidth: 0, alignItems: "flex-start" }}>
                   <Avatar
                     sx={{
                       width: 48, height: 48, fontSize: 18, flexShrink: 0,
-                      bgcolor: couleurDepuisNom(messageOuvert.expediteur_nom),
+                      bgcolor: couleurDepuisNom(messageAffiche.expediteur_nom),
                     }}
                   >
-                    {(messageOuvert.expediteur_nom || "?").charAt(0).toUpperCase()}
+                    {(messageAffiche.expediteur_nom || "?").charAt(0).toUpperCase()}
                   </Avatar>
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
-                      {messageOuvert.objet || t("messagerie.sansObjet")}
+                      {messageAffiche.objet || t("messagerie.sansObjet")}
                     </Typography>
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
-                      {t("messagerie.de")} <strong>{messageOuvert.expediteur_nom}</strong> {t("messagerie.a")}{" "}
-                      <strong>{messageOuvert.destinataire_nom}</strong>
+                      {t("messagerie.de")} <strong>{messageAffiche.expediteur_nom}</strong> {t("messagerie.a")}{" "}
+                      <strong>{messageAffiche.destinataire_nom}</strong>
                     </Typography>
-                    <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 0.75 }}>
+                    <Stack direction="row" spacing={1} sx={{ mt: 0.75, alignItems: "center" }}>
                       <Typography variant="caption" color="text.disabled">
-                        {dateRelative(messageOuvert.date_envoi)}
+                        {dateRelative(messageAffiche.date_envoi)}
                       </Typography>
-                      {messageOuvert.lu && (
+                      {messageAffiche.lu && (
                         <Chip icon={<MarkEmailReadIcon />} label={t("messagerie.lu")} size="small" variant="outlined" />
                       )}
                     </Stack>
                   </Box>
                 </Stack>
                 <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
-                  {messageOuvert.expediteur !== utilisateur?.id && (
+                  {messageAffiche.expediteur !== utilisateur?.id && (
                     <Button size="small" variant="outlined" startIcon={<ReplyIcon />} onClick={() => gererRepondre(messageOuvert)}>
                       {t("messagerie.repondre")}
                     </Button>
                   )}
                   <Tooltip title={t("messagerie.supprimerCeMessage")}>
-                    <IconButton size="small" onClick={(e) => gererSuppression(e, messageOuvert.id)}>
+                    <IconButton
+                      size="small"
+                      aria-label={t("messagerie.supprimerCeMessage")}
+                      onClick={(e) => gererSuppression(e, messageAffiche.id)}
+                      disabled={suppressionEnCours}
+                    >
                       <DeleteOutlineIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
@@ -401,23 +585,38 @@ export default function MessageriePage() {
               </Stack>
               <Divider sx={{ my: 3 }} />
               <Typography variant="body1" sx={{ whiteSpace: "pre-wrap", lineHeight: 1.75 }}>
-                {messageOuvert.contenu}
+                {messageAffiche.contenu}
               </Typography>
             </Box>
           )}
         </Box>
       </Stack>
 
-      <Dialog open={dialogueOuvert} onClose={() => setDialogueOuvert(false)} maxWidth="sm" fullWidth>
+      <Dialog open={dialogueOuvert} onClose={() => !verrouEnvoi.current && setDialogueOuvert(false)} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
           <MailOutlineIcon color="primary" fontSize="small" />
           {t("messagerie.nouveauMessage")}
         </DialogTitle>
         <DialogContent>
           {erreurEnvoi && <Alert severity="error" sx={{ mb: 2 }}>{erreurEnvoi}</Alert>}
+          {erreurAnnuaire && (
+            <Alert
+              severity="error"
+              action={
+                <Button color="inherit" size="small" onClick={assurerAnnuaireCharge} disabled={chargementAnnuaire}>
+                  {t("commun.reessayer")}
+                </Button>
+              }
+            >
+              {erreurAnnuaire}
+            </Alert>
+          )}
           <Stack spacing={2.5} sx={{ mt: 1 }}>
             <Autocomplete
               options={annuaire}
+              loading={chargementAnnuaire}
+              disabled={envoiEnCours}
+              loadingText={t("commun.chargement")}
               value={destinataire}
               onChange={(e, valeur) => setDestinataire(valeur)}
               getOptionLabel={(option) =>
@@ -439,27 +638,43 @@ export default function MessageriePage() {
                   </Box>
                 </Box>
               )}
-              renderInput={(params) => <TextField {...params} label={t("messagerie.destinataire")} placeholder={t("messagerie.rechercherUtilisateur")} />}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  label={t("messagerie.destinataire")}
+                  placeholder={t("messagerie.rechercherUtilisateur")}
+                  error={Boolean(erreursEnvoi.destinataire)}
+                  helperText={erreursEnvoi.destinataire}
+                />
+              )}
             />
             <TextField
               label={t("messagerie.objet")}
               value={objet}
               onChange={(e) => setObjet(e.target.value)}
+              error={Boolean(erreursEnvoi.objet)}
+              helperText={erreursEnvoi.objet}
               fullWidth
+              disabled={envoiEnCours}
+              slotProps={{ htmlInput: { maxLength: 150 } }}
             />
             <TextField
               label={t("messagerie.message")}
               value={contenu}
               onChange={(e) => setContenu(e.target.value)}
+              error={Boolean(erreursEnvoi.contenu)}
+              helperText={erreursEnvoi.contenu || t("messagerie.caracteres", { n: contenu.length, s: contenu.length > 1 ? "s" : "" })}
               multiline
               minRows={4}
               fullWidth
-              helperText={t("messagerie.caracteres", { n: contenu.length, s: contenu.length > 1 ? "s" : "" })}
+              disabled={envoiEnCours}
             />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueOuvert(false)}>{t("commun.annuler")}</Button>
+          <Button onClick={() => !verrouEnvoi.current && setDialogueOuvert(false)} disabled={envoiEnCours}>
+            {t("commun.annuler")}
+          </Button>
           <Button
             variant="contained"
             onClick={gererEnvoi}
@@ -479,8 +694,11 @@ export default function MessageriePage() {
         icone={<DeleteOutlineIcon sx={{ fontSize: 24 }} />}
         couleur="error"
         texteConfirmer={t("commun.supprimer")}
+        enCours={suppressionEnCours}
         onConfirmer={confirmerSuppression}
-        onAnnuler={() => setMessageASupprimer(null)}
+        onAnnuler={() => {
+          if (!verrouSuppression.current) setMessageASupprimer(null);
+        }}
       />
     </Box>
   );

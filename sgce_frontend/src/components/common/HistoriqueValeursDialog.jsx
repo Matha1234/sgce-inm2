@@ -55,7 +55,7 @@ export default function HistoriqueValeursDialog({
 }) {
   const { t, tRef, locale } = useLangue();
   const [entrees, setEntrees] = useState([]);
-  const [chargement, setChargement] = useState(false);
+  const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
   // Filtre par critère : mémorisé avec la signature de l'objet affiché, ce qui
   // rétablit automatiquement le réglage par défaut quand on change d'objet
@@ -82,8 +82,23 @@ export default function HistoriqueValeursDialog({
   }, [codesCibles, cibleId, t]);
 
   useEffect(() => {
-    if (ouvert) charger();
-  }, [ouvert, charger]);
+    if (!ouvert) return undefined;
+    let actif = true;
+    listerHistoriqueValeurs({ cible: codesCibles, cible_id: cibleId })
+      .then((donnees) => {
+        if (actif) setEntrees(normaliser(donnees));
+      })
+      .catch(() => {
+        if (actif) {
+          setEntrees([]);
+          setErreur(t("historique.erreurChargement"));
+        }
+      })
+      .finally(() => {
+        if (actif) setChargement(false);
+      });
+    return () => { actif = false; };
+  }, [ouvert, codesCibles, cibleId, t]);
 
   const cibleActive = selection.signature === signature
     ? selection.code
@@ -98,10 +113,10 @@ export default function HistoriqueValeursDialog({
       onClose={onClose}
       maxWidth="md"
       fullWidth
-      PaperProps={{ sx: { borderRadius: 3 } }}
+      slotProps={{ paper: { sx: { borderRadius: 3 } } }}
     >
       <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
-        <Stack direction="row" alignItems="center" spacing={1.5}>
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
           <PastilleIcone icone={<HistoryIcon sx={{ fontSize: 18 }} />} taille={32} />
           <Box>
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
@@ -124,10 +139,9 @@ export default function HistoriqueValeursDialog({
           <Stack
             direction="row"
             spacing={1}
-            flexWrap="wrap"
             useFlexGap
             sx={{
-              mb: 2, p: 1.5, borderRadius: 2,
+              mb: 2, p: 1.5, borderRadius: 2, flexWrap: "wrap",
               bgcolor: (theme) => alpha(theme.palette.primary.main, 0.06),
             }}
           >
@@ -144,7 +158,7 @@ export default function HistoriqueValeursDialog({
         )}
 
         {(cibles || []).length > 1 && (
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 2 }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ mb: 2, flexWrap: "wrap" }}>
             <Button
               size="small"
               variant={cibleActive === TOUS ? "contained" : "outlined"}

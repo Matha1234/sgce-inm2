@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog,
   DialogActions, DialogContent, DialogTitle, Divider, Grid, LinearProgress,
@@ -43,6 +43,12 @@ import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateLongue, formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import { decrirePlagePrix } from "../utils/prix";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
+import {
+  peutEcrireControle as rolePeutEcrireControle,
+  peutGererProduction as rolePeutGererProduction,
+  peutVoirRentabilite,
+} from "../utils/permissions";
 
 const COULEURS_STATUT = {
   CREE: "default", A_FAIRE: "default",
@@ -59,6 +65,28 @@ function formaterDate(valeur, locale) {
 // Montant suivi de la devise malgache, formaté selon la locale affichée.
 function formaterMontant(valeur, locale) {
   return `${formaterNombre(valeur || 0, locale)} Ar`;
+}
+
+function normaliserListe(donnees) {
+  return Array.isArray(donnees) ? donnees : donnees?.results || [];
+}
+
+function AlerteSection({ message, onRetry, disabled = false }) {
+  const { t } = useLangue();
+  if (!message) return null;
+  return (
+    <Alert
+      severity="error"
+      sx={{ my: 1.5 }}
+      action={
+        <Button color="inherit" size="small" onClick={onRetry} disabled={disabled}>
+          {t("commun.reessayer")}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
+  );
 }
 
 /**
@@ -96,7 +124,7 @@ const COULEURS_ETAPE = {
 // Pastille d'information (icône + libellé + valeur) pour la carte de synthèse.
 function ElementInfo({ icone, libelle, valeur }) {
   return (
-    <Stack direction="row" spacing={1.5} alignItems="center">
+    <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
       <PastilleIcone icone={icone} taille={36} />
       <Box sx={{ minWidth: 0 }}>
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
@@ -118,7 +146,7 @@ function ResultatControle({ controle, parComposant }) {
 
   return (
     <Box>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2.5 }}>
+      <Stack direction="row" spacing={1} sx={{ mb: 2.5, alignItems: "center" }}>
         <Chip
           label={tRef("resultatsControle", controle.resultat, LIBELLES_RESULTAT_CONTROLE)}
           color={COULEURS_RESULTAT_CONTROLE[controle.resultat] || "default"}
@@ -422,7 +450,7 @@ function PanneauModule8({ controle, peutGerer, actionEnCours, erreur, surCalcule
 
   return (
     <Box sx={{ mt: 2, pt: 2, borderTop: "1px dashed", borderColor: "divider" }}>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }} flexWrap="wrap" useFlexGap>
+      <Stack direction="row" spacing={1} sx={{ mb: 1.5, alignItems: "center", flexWrap: "wrap" }} useFlexGap>
         <Chip
           size="small"
           label={tRef("statutsControle", controle.statut_controle || "EN_COURS", LIBELLES_STATUT_CONTROLE)}
@@ -499,7 +527,7 @@ function PanneauModule8({ controle, peutGerer, actionEnCours, erreur, surCalcule
       )}
 
       {peutGerer && !cloture && (
-        <Stack direction="row" spacing={1} sx={{ mt: 1.5 }} flexWrap="wrap" useFlexGap alignItems="center">
+        <Stack direction="row" spacing={1} sx={{ mt: 1.5, flexWrap: "wrap", alignItems: "center" }} useFlexGap>
           <Button
             size="small"
             variant="outlined"
@@ -509,7 +537,13 @@ function PanneauModule8({ controle, peutGerer, actionEnCours, erreur, surCalcule
           >
             {t("dossierDetail.m8Calculer")}
           </Button>
-          <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => surCorriger(controle)}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<EditIcon />}
+            disabled={Boolean(actionEnCours)}
+            onClick={() => surCorriger(controle)}
+          >
             {t("dossierDetail.m8Corriger")}
           </Button>
           {/* §8 : la clôture reste gouvernée par le backend ; l'interface ne
@@ -543,7 +577,7 @@ function PanneauModule8({ controle, peutGerer, actionEnCours, erreur, surCalcule
 
 // Formulaire de saisie des consommations réelles (RG23, RG24, RG28) — clé =
 // id du composant contrôlé, ou "global" pour un devis hors catalogue.
-function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, erreur }) {
+function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, erreur, erreursChamps = {} }) {
   const { t } = useLangue();
 
   return (
@@ -559,8 +593,11 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
             type="number"
             size="small"
             fullWidth
-            value={valeurs.cout_matieres_reel}
+            value={valeurs.cout_matieres_reel ?? ""}
             onChange={(e) => onChanger(cle, { ...valeurs, cout_matieres_reel: e.target.value })}
+            error={Boolean(erreursChamps.cout_matieres_reel)}
+            helperText={erreursChamps.cout_matieres_reel}
+            slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
           />
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
@@ -569,8 +606,11 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
             type="number"
             size="small"
             fullWidth
-            value={valeurs.cout_temps_machine_reel}
+            value={valeurs.cout_temps_machine_reel ?? ""}
             onChange={(e) => onChanger(cle, { ...valeurs, cout_temps_machine_reel: e.target.value })}
+            error={Boolean(erreursChamps.cout_temps_machine_reel)}
+            helperText={erreursChamps.cout_temps_machine_reel}
+            slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
           />
         </Grid>
         <Grid size={{ xs: 12, sm: 6 }}>
@@ -579,8 +619,11 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
             type="number"
             size="small"
             fullWidth
-            value={valeurs.marge_cible_pourcentage}
+            value={valeurs.marge_cible_pourcentage ?? ""}
             onChange={(e) => onChanger(cle, { ...valeurs, marge_cible_pourcentage: e.target.value })}
+            error={Boolean(erreursChamps.marge_cible_pourcentage)}
+            helperText={erreursChamps.marge_cible_pourcentage}
+            slotProps={{ htmlInput: { min: 0, step: "0.01", max: "999.99" } }}
           />
         </Grid>
         <Grid size={{ xs: 12 }}>
@@ -590,8 +633,11 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
             fullWidth
             multiline
             minRows={2}
-            value={valeurs.commentaire}
+            value={valeurs.commentaire ?? ""}
             onChange={(e) => onChanger(cle, { ...valeurs, commentaire: e.target.value })}
+            error={Boolean(erreursChamps.commentaire)}
+            helperText={erreursChamps.commentaire}
+            slotProps={{ htmlInput: { maxLength: 255 } }}
           />
         </Grid>
         <Grid size={{ xs: 12 }}>
@@ -611,7 +657,10 @@ function FormulaireControle({ cle, valeurs, onChanger, onSoumettre, enCours, err
  * operateur, equipe, quantites, commentaire, incident) : seul le temps machine
  * reel est exige, comme avant le module 7 (RG35).
  */
-function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desactive }) {
+function ChampsExecution({
+  valeurs, onChanger, etapes, annuaire, posteId, desactive,
+  erreursChamps = {}, quantiteCommandee, chargementAnnuaire, erreurAnnuaire, onReessayerAnnuaire,
+}) {
   const { t, tRef } = useLangue();
   const changer = (champ) => (e) => onChanger({ ...valeurs, [champ]: e.target.value });
   // Une etape rattachee doit appartenir au meme dossier et porter le meme
@@ -621,6 +670,11 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
 
   return (
     <Grid container spacing={1} sx={{ mt: 0.25 }}>
+      {erreurAnnuaire && (
+        <Grid size={{ xs: 12 }}>
+          <AlerteSection message={erreurAnnuaire} onRetry={onReessayerAnnuaire} disabled={chargementAnnuaire} />
+        </Grid>
+      )}
       <Grid size={{ xs: 12, sm: 6, md: 4 }}>
         <TextField
           select
@@ -628,8 +682,10 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           size="small"
           fullWidth
           disabled={desactive}
-          value={valeurs.etape || ""}
+          value={valeurs.etape ?? ""}
           onChange={changer("etape")}
+          error={Boolean(erreursChamps.etape)}
+          helperText={erreursChamps.etape}
         >
           <MenuItem value="">{t("dossierDetail.optionAucuneEtape")}</MenuItem>
           {etapesProposees.map((etape) => (
@@ -646,8 +702,10 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           size="small"
           fullWidth
           disabled={desactive}
-          value={valeurs.operateur || ""}
+          value={valeurs.operateur ?? ""}
           onChange={changer("operateur")}
+          error={Boolean(erreursChamps.operateur)}
+          helperText={erreursChamps.operateur}
         >
           <MenuItem value="">{t("dossierDetail.optionAucunOperateur")}</MenuItem>
           {annuaire.map((u) => (
@@ -663,8 +721,11 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           size="small"
           fullWidth
           disabled={desactive}
-          value={valeurs.equipe || ""}
+          value={valeurs.equipe ?? ""}
           onChange={changer("equipe")}
+          error={Boolean(erreursChamps.equipe)}
+          helperText={erreursChamps.equipe}
+          slotProps={{ htmlInput: { maxLength: 100 } }}
         />
       </Grid>
       <Grid size={{ xs: 6, sm: 3 }}>
@@ -673,10 +734,13 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           type="number"
           size="small"
           fullWidth
-          inputProps={{ min: 1 }}
+          slotProps={{ htmlInput: { min: 0.01, step: "0.01", max: "999999.99" } }}
           disabled={desactive}
-          value={valeurs.temps_reel || ""}
+          required
+          value={valeurs.temps_reel ?? ""}
           onChange={changer("temps_reel")}
+          error={Boolean(erreursChamps.temps_reel)}
+          helperText={erreursChamps.temps_reel}
         />
       </Grid>
       <Grid size={{ xs: 6, sm: 3 }}>
@@ -685,10 +749,12 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           type="number"
           size="small"
           fullWidth
-          inputProps={{ min: 0 }}
+          slotProps={{ htmlInput: { min: 0, step: "0.01", max: quantiteCommandee } }}
           disabled={desactive}
-          value={valeurs.quantite_produite || ""}
+          value={valeurs.quantite_produite ?? ""}
           onChange={changer("quantite_produite")}
+          error={Boolean(erreursChamps.quantite_produite)}
+          helperText={erreursChamps.quantite_produite}
         />
       </Grid>
       <Grid size={{ xs: 6, sm: 3 }}>
@@ -697,21 +763,25 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           type="number"
           size="small"
           fullWidth
-          inputProps={{ min: 0 }}
+          slotProps={{ htmlInput: { min: 0, step: "0.01", max: valeurs.quantite_produite ?? undefined } }}
           disabled={desactive}
-          value={valeurs.quantite_rejetee || ""}
+          value={valeurs.quantite_rejetee ?? ""}
           onChange={changer("quantite_rejetee")}
+          error={Boolean(erreursChamps.quantite_rejetee)}
+          helperText={erreursChamps.quantite_rejetee}
         />
       </Grid>
       <Grid size={{ xs: 6, sm: 3 }}>
         <TextField
           select
-          label={t("devisDetail.statut")}
+          label={t("dossierDetail.formStatut")}
           size="small"
           fullWidth
           disabled={desactive}
           value={valeurs.statut || "PLANIFIEE"}
           onChange={changer("statut")}
+          error={Boolean(erreursChamps.statut)}
+          helperText={erreursChamps.statut}
         >
           {Object.keys(LIBELLES_STATUT_EXECUTION).map((code) => (
             <MenuItem key={code} value={code}>
@@ -728,8 +798,10 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           multiline
           minRows={1}
           disabled={desactive}
-          value={valeurs.commentaire || ""}
+          value={valeurs.commentaire ?? ""}
           onChange={changer("commentaire")}
+          error={Boolean(erreursChamps.commentaire)}
+          helperText={erreursChamps.commentaire}
         />
       </Grid>
       <Grid size={{ xs: 12, sm: 6 }}>
@@ -740,8 +812,10 @@ function ChampsExecution({ valeurs, onChanger, etapes, annuaire, posteId, desact
           multiline
           minRows={1}
           disabled={desactive}
-          value={valeurs.incident || ""}
+          value={valeurs.incident ?? ""}
           onChange={changer("incident")}
+          error={Boolean(erreursChamps.incident)}
+          helperText={erreursChamps.incident}
         />
       </Grid>
     </Grid>
@@ -789,7 +863,7 @@ function TraceExecution({ execution }) {
       {execution.etape_libelle && ligne("dossierDetail.etapeLigne", { etape: execution.etape_libelle })}
       {execution.commentaire && ligne("dossierDetail.commentaireLigne", { texte: execution.commentaire })}
       {execution.incident && (
-        <Stack direction="row" spacing={0.5} alignItems="flex-start">
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: "flex-start" }}>
           <WarningAmberIcon color="warning" sx={{ fontSize: 14, mt: 0.3 }} />
           {ligne("dossierDetail.incidentLigne", { texte: execution.incident })}
         </Stack>
@@ -815,11 +889,12 @@ export default function DossierDetailPage() {
   const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
-  const peutGererProduction = utilisateur?.role === "ADMIN" || utilisateur?.role === "CHEF_ATELIER";
+  const peutGererProduction = rolePeutGererProduction(utilisateur);
   // Module 8 (§9/§10) : calculer / corriger / clôturer une fiche est un acte
   // d'autorité — mêmes rôles que IsEcritureControle côté backend (le contrôle
   // d'interface ne remplace jamais la vérification serveur).
-  const peutEcrireControle = utilisateur?.role === "ADMIN" || utilisateur?.role === "CHEF_ATELIER";
+  const peutEcrireControle = rolePeutEcrireControle(utilisateur);
+  const peutConsulterControle = peutVoirRentabilite(utilisateur);
 
   const [dossier, setDossier] = useState(null);
   const [chargement, setChargement] = useState(true);
@@ -830,11 +905,16 @@ export default function DossierDetailPage() {
 
   const [controles, setControles] = useState([]);
   const [chargementControle, setChargementControle] = useState(false);
+  const [erreurChargementControle, setErreurChargementControle] = useState("");
+  const [erreursDetailControle, setErreursDetailControle] = useState({});
   // RG28 : un formulaire de contrôle par composant (clé = id du composant),
   // ou "global" pour un devis hors catalogue.
   const [formulairesControle, setFormulairesControle] = useState({});
   const [erreursControle, setErreursControle] = useState({});
+  const [erreursChampsControle, setErreursChampsControle] = useState({});
   const [commande, setCommande] = useState(null);
+  const [chargementCommande, setChargementCommande] = useState(false);
+  const [erreurCommande, setErreurCommande] = useState("");
 
   // Module 8 (§10) : verrou visuel des actions d'autorité sur une fiche,
   // dialogue de correction justifiée et confirmation de clôture.
@@ -844,11 +924,16 @@ export default function DossierDetailPage() {
   const [champsCorrection, setChampsCorrection] = useState({ champ: "cout_matieres_reel", valeur: "", motif: "" });
   const [erreurCorrection, setErreurCorrection] = useState("");
   const [confirmationCloture, setConfirmationCloture] = useState(null);
+  // Module 13 : verrou du dialogue de clôture (l'ancien `enCours={false}`
+  // laissait le bouton actif pendant l'appel → double clic possible).
+  const [clotureEnCours, setClotureEnCours] = useState(false);
 
   // RG35, RG38 : exécutions d'opération (temps réel saisi par le Chef
   // d'atelier) — jusqu'ici sans aucune interface malgré l'API disponible.
   const [executions, setExecutions] = useState([]);
   const [chargementExecutions, setChargementExecutions] = useState(false);
+  const [erreurExecutions, setErreurExecutions] = useState("");
+  const [erreursChampsExecution, setErreursChampsExecution] = useState({});
   const [formulaireExecution, setFormulaireExecution] = useState({});
   const [executionEnCours, setExecutionEnCours] = useState(null);
   // P3.6 : `modifierExecutionOperation` n'était appelé nulle part. Une saisie
@@ -860,90 +945,238 @@ export default function DossierDetailPage() {
   // Module 7 : annuaire interne (operateur designable) et verrou visuel de
   // l'action en cours — un double clic ne doit pas tenter deux transitions.
   const [annuaire, setAnnuaire] = useState([]);
+  const [chargementAnnuaire, setChargementAnnuaire] = useState(false);
+  const [erreurAnnuaire, setErreurAnnuaire] = useState("");
   const [executionEnAction, setExecutionEnAction] = useState(null);
   // Module 7 : le formulaire de saisie ne s'affiche que sur demande, ligne par
   // ligne — une operation peut en recevoir plusieurs (productions partielles).
   const [saisieExecutionOuverte, setSaisieExecutionOuverte] = useState(null);
 
+  const requeteDossierRef = useRef(0);
+  const requeteCommandeRef = useRef(0);
+  const requeteControleRef = useRef(0);
+  const requeteExecutionsRef = useRef(0);
+  const requeteAnnuaireRef = useRef(0);
+  const dossierEnCoursRef = useRef(false);
+  const commandeEnCoursRef = useRef(false);
+  const controleEnCoursRef = useRef(false);
+  const executionsEnCoursRef = useRef(false);
+  const annuaireEnCoursRef = useRef(false);
+  const mutationRef = useRef(false);
+  const executionRef = useRef(false);
+  const actionControleRef = useRef(false);
+
+  const chargerCommande = (commandeId = dossier?.commande) => {
+    if (!commandeId || commandeEnCoursRef.current) return;
+    const generation = ++requeteCommandeRef.current;
+    commandeEnCoursRef.current = true;
+    setChargementCommande(true);
+    setErreurCommande("");
+    recupererCommande(commandeId)
+      .then((donnees) => {
+        if (generation === requeteCommandeRef.current) setCommande(donnees);
+      })
+      .catch((err) => {
+        if (generation === requeteCommandeRef.current) {
+          setErreurCommande(messageErreurApi(err, t, { repli: t("dossierDetail.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteCommandeRef.current) {
+          commandeEnCoursRef.current = false;
+          setChargementCommande(false);
+        }
+      });
+  };
+
   const charger = () => {
+    if (dossierEnCoursRef.current) return;
+    const generation = ++requeteDossierRef.current;
+    dossierEnCoursRef.current = true;
     setChargement(true);
+    setErreur("");
     recupererDossier(id)
       .then((d) => {
+        if (generation !== requeteDossierRef.current) return;
         setDossier(d);
         // RG28 : le devis du dossier porte les LigneDevis prévisionnelles qui
         // définissent les composants à contrôler à la clôture.
-        if (d.commande) {
-          recupererCommande(d.commande)
-            .then(setCommande)
-            .catch(() => setCommande(null));
+        if (d.commande) chargerCommande(d.commande);
+      })
+      .catch((err) => {
+        if (generation === requeteDossierRef.current) {
+          setErreur(messageErreurApi(err, t, { repli: t("dossierDetail.erreurChargement") }));
         }
       })
-      .catch(() => setErreur(t("dossierDetail.erreurChargement")))
-      .finally(() => setChargement(false));
+      .finally(() => {
+        if (generation === requeteDossierRef.current) {
+          dossierEnCoursRef.current = false;
+          setChargement(false);
+        }
+      });
   };
 
   const chargerControle = () => {
+    if (!peutConsulterControle || controleEnCoursRef.current) return;
+    const generation = ++requeteControleRef.current;
+    controleEnCoursRef.current = true;
     setChargementControle(true);
+    setErreurChargementControle("");
+    setErreursDetailControle({});
     recupererControlesParDossier(id)
-      // Module 8 : la liste omet volontairement le diagnostic d'analyse (coûteux
-      // par ligne affichée) ; chaque fiche est rechargée en détail pour porter
-      // comparaison, sources, bloquants et historique complet (§5/§7).
-      .then((liste) => Promise.all((liste || []).map((c) => recupererControle(c.id).catch(() => c))))
-      .then(setControles)
-      .catch(() => setControles([]))
-      .finally(() => setChargementControle(false));
+      // Module 8 : la liste omet volontairement le diagnostic d'analyse ; chaque
+      // fiche est rechargée en détail sans masquer les échecs individuels.
+      .then((liste) => Promise.allSettled(
+        normaliserListe(liste).map((c) => recupererControle(c.id).then(
+          (detail) => ({ statut: "fulfilled", valeur: detail }),
+          (erreur) => ({ statut: "rejected", raison: erreur, resume: c })
+        ))
+      ))
+      .then((resultats) => {
+        if (generation !== requeteControleRef.current) return;
+        const erreursDetail = {};
+        const fiches = resultats.map((resultat) => {
+          if (resultat.statut === "fulfilled") return resultat.valeur;
+          erreursDetail[resultat.resume.id] = messageErreurApi(resultat.raison, t, {
+            repli: t("dossierDetail.erreurDetailControle"),
+          });
+          return resultat.resume;
+        });
+        setControles(fiches);
+        setErreursDetailControle(erreursDetail);
+      })
+      .catch((err) => {
+        if (generation === requeteControleRef.current) {
+          setErreurChargementControle(messageErreurApi(err, t, {
+            repli: t("dossierDetail.erreurChargementControle"),
+          }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteControleRef.current) {
+          controleEnCoursRef.current = false;
+          setChargementControle(false);
+        }
+      });
   };
 
   const chargerExecutions = () => {
+    if (executionsEnCoursRef.current) return;
+    const generation = ++requeteExecutionsRef.current;
+    executionsEnCoursRef.current = true;
     setChargementExecutions(true);
+    setErreurExecutions("");
     listerExecutionsOperation(id)
-      .then((d) => setExecutions(Array.isArray(d) ? d : d.results || []))
-      .catch(() => setExecutions([]))
-      .finally(() => setChargementExecutions(false));
+      .then((donnees) => {
+        if (generation === requeteExecutionsRef.current) setExecutions(normaliserListe(donnees));
+      })
+      .catch((err) => {
+        if (generation === requeteExecutionsRef.current) {
+          setErreurExecutions(messageErreurApi(err, t, { repli: t("dossierDetail.erreurChargementExecutions") }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteExecutionsRef.current) {
+          executionsEnCoursRef.current = false;
+          setChargementExecutions(false);
+        }
+      });
+  };
+
+  const chargerAnnuaire = () => {
+    if (!peutGererProduction || annuaireEnCoursRef.current) return;
+    const generation = ++requeteAnnuaireRef.current;
+    annuaireEnCoursRef.current = true;
+    setChargementAnnuaire(true);
+    setErreurAnnuaire("");
+    listerAnnuaire()
+      .then((donnees) => {
+        if (generation === requeteAnnuaireRef.current) setAnnuaire(normaliserListe(donnees));
+      })
+      .catch((err) => {
+        if (generation === requeteAnnuaireRef.current) {
+          setErreurAnnuaire(messageErreurApi(err, t, { repli: t("dossierDetail.erreurChargementAnnuaire") }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteAnnuaireRef.current) {
+          annuaireEnCoursRef.current = false;
+          setChargementAnnuaire(false);
+        }
+      });
   };
 
   useEffect(() => {
+    setDossier(null);
+    setCommande(null);
+    setControles([]);
+    setExecutions([]);
+    setErreur("");
+    setErreurCommande("");
+    setErreurChargementControle("");
+    setErreurExecutions("");
     charger();
     chargerControle();
     chargerExecutions();
-    if (peutGererProduction) {
-      listerAnnuaire()
-        .then((d) => setAnnuaire(Array.isArray(d) ? d : d.results || []))
-        .catch(() => setAnnuaire([]));
-    }
+    chargerAnnuaire();
+    return () => {
+      requeteDossierRef.current += 1;
+      requeteCommandeRef.current += 1;
+      requeteControleRef.current += 1;
+      requeteExecutionsRef.current += 1;
+      requeteAnnuaireRef.current += 1;
+      dossierEnCoursRef.current = false;
+      commandeEnCoursRef.current = false;
+      controleEnCoursRef.current = false;
+      executionsEnCoursRef.current = false;
+      annuaireEnCoursRef.current = false;
+    };
+    // Les chargeurs dépendent aussi de la traduction et des permissions ; seules
+    // les données du dossier doivent être rechargées au changement d'identifiant.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   const gererChangementStatutDossier = async (nouveauStatut) => {
-    setConfirmationStatutDossier(null);
+    if (!nouveauStatut || mutationRef.current) return;
+    mutationRef.current = true;
     setEnCours(true);
     setErreur("");
+    setErreursChampsExecution({});
     try {
       await modifierDossier(dossier.id, { statut_production: nouveauStatut });
       afficherSucces(
         t("dossierDetail.statutMisAJour", { statut: tRef("statutsProduction", nouveauStatut, LIBELLES_STATUT_PRODUCTION) })
       );
+      setConfirmationStatutDossier(null);
       charger();
-    } catch {
-      setErreur(t("dossierDetail.erreurStatut"));
+      chargerExecutions();
+      chargerControle();
+    } catch (err) {
+      setErreur(messageErreurApi(err, t, { repli: t("dossierDetail.erreurStatut"), inclurePremierChamp: true }));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
 
   const gererAjoutEtape = async (evenement) => {
     evenement.preventDefault();
-    if (!nouvelleEtape.trim()) return;
+    if (!nouvelleEtape.trim() || mutationRef.current) return;
+    mutationRef.current = true;
     setEnCours(true);
     setErreur("");
+    setErreursChampsExecution({});
     try {
-      await creerEtape({ dossier: dossier.id, libelle: nouvelleEtape });
+      await creerEtape({ dossier: dossier.id, libelle: nouvelleEtape.trim() });
       afficherSucces(t("dossierDetail.etapeAjoutee"));
       setNouvelleEtape("");
       charger();
-    } catch {
-      setErreur(t("dossierDetail.erreurAjoutEtape"));
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      setErreursChampsExecution(champs);
+      setErreur(messageErreurApi(err, t, { repli: t("dossierDetail.erreurAjoutEtape"), inclurePremierChamp: true }));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -967,9 +1200,11 @@ export default function DossierDetailPage() {
 
   const gererSaisieExecution = async (ligneOperationDevis) => {
     const valeurs = formulaireExecution[ligneOperationDevis.id] || {};
-    if (!valeurs.temps_reel) return;
+    if (!valeurs.temps_reel || Number(valeurs.temps_reel) <= 0 || executionRef.current) return false;
+    executionRef.current = true;
     setExecutionEnCours(ligneOperationDevis.id);
     setErreur("");
+    setErreursChampsExecution({});
     try {
       await creerExecutionOperation({
         dossier: dossier.id,
@@ -982,9 +1217,10 @@ export default function DossierDetailPage() {
       chargerExecutions();
       return true;
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("dossierDetail.erreurTempsReel"));
+      setErreursChampsExecution(erreursParChamp(err));
+      setErreur(messageErreurApi(err, t, { repli: t("dossierDetail.erreurTempsReel"), inclurePremierChamp: true }));
     } finally {
+      executionRef.current = false;
       setExecutionEnCours(null);
     }
     return false;
@@ -1010,12 +1246,17 @@ export default function DossierDetailPage() {
   };
 
   const annulerCorrectionExecution = () => {
+    if (executionRef.current) return;
     setExecutionEnCorrection(null);
     setFormulaireCorrection({});
+    setErreursChampsExecution({});
   };
 
   const gererCorrectionExecution = async (execution) => {
+    if (executionRef.current || !formulaireCorrection.temps_reel) return;
+    executionRef.current = true;
     setErreur("");
+    setErreursChampsExecution({});
     setExecutionEnCours(execution.id);
     try {
       await modifierExecutionOperation(execution.id, construireExecution(formulaireCorrection));
@@ -1023,17 +1264,12 @@ export default function DossierDetailPage() {
       annulerCorrectionExecution();
       chargerExecutions();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(
-        donnees?.temps_reel?.[0]
-        || donnees?.statut?.[0]
-        || donnees?.quantite_produite?.[0]
-        || donnees?.quantite_rejetee?.[0]
-        || donnees?.etape?.[0]
-        || donnees?.date_fin?.[0]
-        || t("dossierDetail.erreurCorrectionExecution")
-      );
+      setErreursChampsExecution(erreursParChamp(err));
+      setErreur(messageErreurApi(err, t, {
+        repli: t("dossierDetail.erreurCorrectionExecution"), inclurePremierChamp: true,
+      }));
     } finally {
+      executionRef.current = false;
       setExecutionEnCours(null);
     }
   };
@@ -1053,38 +1289,40 @@ export default function DossierDetailPage() {
   };
 
   const gererActionExecution = async (execution, action) => {
+    if (executionRef.current) return;
+    executionRef.current = true;
     setErreur("");
+    setErreursChampsExecution({});
     setExecutionEnAction(`${execution.id}-${action}`);
     try {
       await ACTIONS_EXECUTION_API[action](execution.id);
       afficherSucces(t(`dossierDetail.${action}ExecutionReussie`));
       chargerExecutions();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(
-        donnees?.statut?.[0]
-        || donnees?.valide_par?.[0]
-        || donnees?.dossier?.[0]
-        || donnees?.detail
-        || t("dossierDetail.erreurActionExecution", {
-          action: t(LIBELLES_ACTION_EXECUTION[action]),
-        })
-      );
+      setErreursChampsExecution(erreursParChamp(err));
+      setErreur(messageErreurApi(err, t, {
+        repli: t("dossierDetail.erreurActionExecution", { action: t(LIBELLES_ACTION_EXECUTION[action]) }),
+        inclurePremierChamp: true,
+      }));
     } finally {
+      executionRef.current = false;
       setExecutionEnAction(null);
     }
   };
 
   const gererChangementStatutEtape = async (etapeId, nouveauStatut) => {
+    if (mutationRef.current) return;
+    mutationRef.current = true;
     setEnCours(true);
     setErreur("");
     try {
       await modifierEtape(etapeId, { statut: nouveauStatut });
       afficherSucces(t("dossierDetail.statutEtapeMisAJour"));
       charger();
-    } catch {
-      setErreur(t("dossierDetail.erreurStatutEtape"));
+    } catch (err) {
+      setErreur(messageErreurApi(err, t, { repli: t("dossierDetail.erreurStatutEtape"), inclurePremierChamp: true }));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -1094,10 +1332,13 @@ export default function DossierDetailPage() {
 
   const gererSoumissionControle = async (evenement, cle) => {
     evenement.preventDefault();
+    if (mutationRef.current) return;
+    mutationRef.current = true;
     const composantId = cle === "global" ? null : Number(cle);
     const valeurs = formulairesControle[cle] || {};
     setEnCours(true);
     setErreursControle((s) => ({ ...s, [cle]: "" }));
+    setErreursChampsControle((s) => ({ ...s, [cle]: {} }));
     try {
       const donnees = await creerControle({
         dossier: dossier.id,
@@ -1114,13 +1355,15 @@ export default function DossierDetailPage() {
       );
       setControles((s) => [...s, donnees]);
     } catch (error) {
-      const detail =
-        error?.response?.data?.composant?.[0] ||
-        error?.response?.data?.dossier?.[0] ||
-        error?.response?.data?.non_field_errors?.[0] ||
-        t("dossierDetail.erreurEnregistrementControle");
-      setErreursControle((s) => ({ ...s, [cle]: detail }));
+      setErreursChampsControle((s) => ({ ...s, [cle]: erreursParChamp(error) }));
+      setErreursControle((s) => ({
+        ...s,
+        [cle]: messageErreurApi(error, t, {
+          repli: t("dossierDetail.erreurEnregistrementControle"), inclurePremierChamp: true,
+        }),
+      }));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -1130,20 +1373,12 @@ export default function DossierDetailPage() {
   // (bloquants de clôture, motif manquant, champ non corrigeable…) sont
   // affichées telles quelles, dans la langue de l'utilisateur quand le
   // message vient du dictionnaire, sinon telles que renvoyées.
-  const messageErreurControle = (err, defaut) => {
-    const d = err?.response?.data;
-    if (Array.isArray(d?.bloquants)) return d.bloquants.join(" • ");
-    return (
-      d?.detail
-      || d?.statut_controle?.[0]
-      || d?.motif?.[0]
-      || d?.valeur?.[0]
-      || d?.champ?.[0]
-      || defaut
-    );
-  };
+  const messageErreurControle = (err, defaut) =>
+    messageErreurApi(err, t, { repli: defaut, inclurePremierChamp: true });
 
   const gererCalculControle = async (controle) => {
+    if (actionControleRef.current) return;
+    actionControleRef.current = true;
     setActionControle(`${controle.id}-calcul`);
     setErreursActionControle((s) => ({ ...s, [controle.id]: "" }));
     try {
@@ -1153,6 +1388,7 @@ export default function DossierDetailPage() {
     } catch (err) {
       setErreursActionControle((s) => ({ ...s, [controle.id]: messageErreurControle(err, t("dossierDetail.m8ErreurCalcul")) }));
     } finally {
+      actionControleRef.current = false;
       setActionControle(null);
     }
   };
@@ -1177,11 +1413,12 @@ export default function DossierDetailPage() {
   };
 
   const soumettreCorrectionControle = async () => {
-    if (!correctionOuverte) return;
+    if (!correctionOuverte || actionControleRef.current) return;
     if (!champsCorrection.motif.trim()) {
       setErreurCorrection(t("dossierDetail.m8MotifRequis"));
       return;
     }
+    actionControleRef.current = true;
     setActionControle(`${correctionOuverte.id}-correction`);
     setErreurCorrection("");
     try {
@@ -1196,23 +1433,29 @@ export default function DossierDetailPage() {
     } catch (err) {
       setErreurCorrection(messageErreurControle(err, t("dossierDetail.m8ErreurCorrection")));
     } finally {
+      actionControleRef.current = false;
       setActionControle(null);
     }
   };
 
   const gererClotureControle = async () => {
     const controle = confirmationCloture;
-    if (!controle) return;
-    setConfirmationCloture(null);
+    if (!controle || actionControleRef.current) return;
+    actionControleRef.current = true;
+    setClotureEnCours(true);
     setActionControle(`${controle.id}-cloture`);
     setErreursActionControle((s) => ({ ...s, [controle.id]: "" }));
     try {
       await cloturerControle(controle.id);
       afficherSucces(t("dossierDetail.m8ClotureReussie"));
+      setConfirmationCloture(null);
       chargerControle();
     } catch (err) {
       setErreursActionControle((s) => ({ ...s, [controle.id]: messageErreurControle(err, t("dossierDetail.m8ClotureBloquee")) }));
+      // Le dialogue reste ouvert : l'utilisateur voit le motif de refus.
     } finally {
+      actionControleRef.current = false;
+      setClotureEnCours(false);
       setActionControle(null);
     }
   };
@@ -1229,7 +1472,14 @@ export default function DossierDetailPage() {
   }
 
   if (!dossier) {
-    return <Alert severity="error">{erreur || t("dossierDetail.introuvable")}</Alert>;
+    return (
+      <Alert
+        severity="error"
+        action={<Button color="inherit" size="small" onClick={charger}>{t("commun.reessayer")}</Button>}
+      >
+        {erreur || t("dossierDetail.introuvable")}
+      </Alert>
+    );
   }
 
   const etapes = dossier.etapes || [];
@@ -1264,7 +1514,7 @@ export default function DossierDetailPage() {
         taillePastille={28}
         titreVariant="h6"
         action={
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
             <BoutonExport
               surPdf={async () => {
                 const { exporterPDF, metaEdition, colonne, colonnePerso } = await import("../utils/exportateur");
@@ -1278,7 +1528,10 @@ export default function DossierDetailPage() {
                   fichier: `Dossier_${dossier.numero_dossier}_${Date.now()}.pdf`,
                   titre: t("dossierDetail.titre", { numero: dossier.numero_dossier }),
                   sousTitre: t("dossierDetail.sousTitre", { numero: dossier.commande_numero, atelier: dossier.atelier_nom }),
-                  meta: metaEdition(etapes.length, t("dossierDetail.export.docEtapesProduction"), t, locale),
+                  meta: [
+                    ...metas,
+                    ...metaEdition(etapes.length, t("dossierDetail.export.docEtapesProduction"), t, locale),
+                  ],
                   colonnes: etapes.length > 0 ? [
                     colonnePerso("#", (_, i) => String(i + 1)),
                     colonne(t("dossierDetail.export.colLibelle"), "libelle", "left"),
@@ -1391,7 +1644,7 @@ export default function DossierDetailPage() {
           {peutGererProduction && (
             <>
               <Divider sx={{ my: 2.5 }} />
-              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }} useFlexGap>
                 <Typography variant="subtitle2" color="text.secondary">
                   {t("dossierDetail.faireEvolver")}
                 </Typography>
@@ -1400,8 +1653,8 @@ export default function DossierDetailPage() {
                     key={statut}
                     size="small"
                     variant={dossier.statut_production === statut ? "contained" : "outlined"}
-                    disabled={enCours}
-                    onClick={() => setConfirmationStatutDossier(statut)}
+                    disabled={enCours || dossier.statut_production === statut}
+                    onClick={() => { setErreur(""); setConfirmationStatutDossier(statut); }}
                   >
                     {tRef("statutsProduction", statut, LIBELLES_STATUT_PRODUCTION)}
                   </Button>
@@ -1415,7 +1668,7 @@ export default function DossierDetailPage() {
       {/* Avancement de la production : frise des étapes */}
       <Card sx={{ boxShadow: 1, mb: 3 }}>
         <CardContent>
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+          <Stack direction="row" sx={{ mb: 2, justifyContent: "space-between", alignItems: "center" }}>
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
               {t("dossierDetail.titreAvancement")}
             </Typography>
@@ -1460,10 +1713,8 @@ export default function DossierDetailPage() {
                 <Box sx={{ pb: 3, flexGrow: 1, minWidth: 0 }}>
                   <Stack
                     direction="row"
-                    justifyContent="space-between"
-                    alignItems="center"
                     spacing={1.5}
-                    sx={{ px: 1.5, py: 0.75, borderRadius: 1.5, bgcolor: (theme) => alpha(traitement.principale, theme.palette.mode === "dark" ? 0.22 : 0.1) }}
+                    sx={{ px: 1.5, py: 0.75, borderRadius: 1.5, justifyContent: "space-between", alignItems: "center", bgcolor: (theme) => alpha(traitement.principale, theme.palette.mode === "dark" ? 0.22 : 0.1) }}
                   >
                     <Typography variant="body1" sx={{ fontWeight: 600 }} noWrap>
                       {etape.libelle}
@@ -1516,6 +1767,10 @@ export default function DossierDetailPage() {
                   fullWidth
                   value={nouvelleEtape}
                   onChange={(e) => setNouvelleEtape(e.target.value)}
+                  required
+                  error={Boolean(erreursChampsExecution.libelle)}
+                  helperText={erreursChampsExecution.libelle}
+                  slotProps={{ htmlInput: { maxLength: 100 } }}
                 />
                 <Button type="submit" variant="contained" startIcon={<AddIcon />} disabled={enCours}>
                   {t("dossierDetail.ajouter")}
@@ -1535,11 +1790,25 @@ export default function DossierDetailPage() {
             {t("dossierDetail.titreOperations")}
           </Typography>
 
-          {lignesOperationDevis.length === 0 && (
+          {chargementCommande && (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 2 }}>
+              <CircularProgress size={18} />
+              <Typography variant="body2" color="text.secondary">{t("commun.chargement")}</Typography>
+            </Box>
+          )}
+          <AlerteSection message={erreurCommande} onRetry={chargerCommande} disabled={chargementCommande} />
+          {!chargementCommande && !erreurCommande && lignesOperationDevis.length === 0 && (
             <Typography color="text.secondary">
               {t("dossierDetail.aucuneGammeOperation")}
             </Typography>
           )}
+          {chargementExecutions && (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 2 }}>
+              <CircularProgress size={18} />
+              <Typography variant="body2" color="text.secondary">{t("commun.chargement")}</Typography>
+            </Box>
+          )}
+          <AlerteSection message={erreurExecutions} onRetry={chargerExecutions} disabled={chargementExecutions} />
 
           {lignesOperationDevis.map((ligne) => {
             const executionsLigne = executionsParLigne.get(ligne.id) || [];
@@ -1551,11 +1820,11 @@ export default function DossierDetailPage() {
                 key={ligne.id}
                 sx={{ mb: 1.5, p: 1.5, borderRadius: 1, border: "1px solid", borderColor: "divider" }}
               >
-                <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" spacing={1}>
+                <Stack direction="row" spacing={1} sx={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>
                     {t("dossierDetail.operationLigne", { ordre: ligne.ordre_execution, poste: ligne.poste_nom })}
                   </Typography>
-                  <Stack direction="row" spacing={1.5} alignItems="center">
+                  <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                     <Typography variant="caption" color="text.secondary">
                       {t("dossierDetail.estime", { n: formaterNombre(ligne.temps_estime, locale) })}
                     </Typography>
@@ -1564,7 +1833,13 @@ export default function DossierDetailPage() {
                         size="small"
                         variant="outlined"
                         startIcon={<AddIcon />}
-                        onClick={() => setSaisieExecutionOuverte(saisieOuverte ? null : ligne.id)}
+                        onClick={() => {
+                          if (executionRef.current) return;
+                          setErreur("");
+                          setErreursChampsExecution({});
+                          setSaisieExecutionOuverte(saisieOuverte ? null : ligne.id);
+                        }}
+                        disabled={Boolean(executionEnCours || executionEnAction)}
                       >
                         {t("dossierDetail.nouvelleExecution")}
                       </Button>
@@ -1572,7 +1847,7 @@ export default function DossierDetailPage() {
                   </Stack>
                 </Stack>
 
-                {executionsLigne.length === 0 && !saisieOuverte && (
+                {executionsLigne.length === 0 && !saisieOuverte && !chargementExecutions && !erreurExecutions && (
                   <Typography variant="caption" color="text.secondary">
                     {t("dossierDetail.pasEncoreExecutee")}
                   </Typography>
@@ -1592,6 +1867,11 @@ export default function DossierDetailPage() {
                           annuaire={annuaire}
                           posteId={ligne.poste}
                           desactive={executionEnCours === execution.id}
+                          erreursChamps={erreursChampsExecution}
+                          quantiteCommandee={commande?.quantite}
+                          chargementAnnuaire={chargementAnnuaire}
+                          erreurAnnuaire={erreurAnnuaire}
+                          onReessayerAnnuaire={chargerAnnuaire}
                         />
                         <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
                           <Button
@@ -1614,7 +1894,7 @@ export default function DossierDetailPage() {
                       </Box>
                     ) : (
                       <>
-                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
                           <Chip
                             size="small"
                             label={tRef("statutsExecution", execution.statut, LIBELLES_STATUT_EXECUTION)}
@@ -1628,14 +1908,14 @@ export default function DossierDetailPage() {
                         </Stack>
                         <TraceExecution execution={execution} />
                         {peutGererProduction && (
-                          <Stack direction="row" spacing={1} sx={{ mt: 0.5 }} flexWrap="wrap">
+                          <Stack direction="row" spacing={1} sx={{ mt: 0.5, flexWrap: "wrap" }}>
                             {execution.statut === "PLANIFIEE" && !dossierFerme && (
                               <Button
                                 size="small"
                                 variant="outlined"
                                 color="primary"
                                 startIcon={<PlayArrowIcon />}
-                                disabled={executionEnAction === `${execution.id}-demarrer`}
+                                disabled={Boolean(executionEnCours || executionEnAction)}
                                 onClick={() => gererActionExecution(execution, "demarrer")}
                               >
                                 {t("dossierDetail.demarrerExecution")}
@@ -1647,7 +1927,7 @@ export default function DossierDetailPage() {
                                 variant="outlined"
                                 color="warning"
                                 startIcon={<StopCircleIcon />}
-                                disabled={executionEnAction === `${execution.id}-terminer`}
+                                disabled={Boolean(executionEnCours || executionEnAction)}
                                 onClick={() => gererActionExecution(execution, "terminer")}
                               >
                                 {t("dossierDetail.terminerExecution")}
@@ -1659,7 +1939,7 @@ export default function DossierDetailPage() {
                                 variant="contained"
                                 color="success"
                                 startIcon={<DoneAllIcon />}
-                                disabled={executionEnAction === `${execution.id}-valider`}
+                                disabled={Boolean(executionEnCours || executionEnAction)}
                                 onClick={() => gererActionExecution(execution, "valider")}
                               >
                                 {t("dossierDetail.validerExecution")}
@@ -1669,7 +1949,10 @@ export default function DossierDetailPage() {
                               <Button
                                 size="small"
                                 color="inherit"
-                                onClick={() => ouvrirCorrectionExecution(execution)}
+                                disabled={Boolean(executionEnCours || executionEnAction)}
+                                onClick={() => {
+                                  if (!executionRef.current) ouvrirCorrectionExecution(execution);
+                                }}
                               >
                                 {t("dossierDetail.corrigerExecution")}
                               </Button>
@@ -1693,13 +1976,23 @@ export default function DossierDetailPage() {
                       annuaire={annuaire}
                       posteId={ligne.poste}
                       desactive={executionEnCours === ligne.id}
+                      erreursChamps={erreursChampsExecution}
+                      quantiteCommandee={commande?.quantite}
+                      chargementAnnuaire={chargementAnnuaire}
+                      erreurAnnuaire={erreurAnnuaire}
+                      onReessayerAnnuaire={chargerAnnuaire}
                     />
                     <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
                       <Button
                         size="small"
                         variant="outlined"
                         disabled={executionEnCours === ligne.id}
-                        onClick={() => { setSaisieExecutionOuverte(null); setFormulaireExecution((f) => ({ ...f, [ligne.id]: {} })); }}
+                        onClick={() => {
+                          if (executionRef.current) return;
+                          setSaisieExecutionOuverte(null);
+                          setFormulaireExecution((f) => ({ ...f, [ligne.id]: {} }));
+                          setErreursChampsExecution({});
+                        }}
                       >
                         {t("commun.annuler")}
                       </Button>
@@ -1736,10 +2029,10 @@ export default function DossierDetailPage() {
       </Card>
 
       {/* Contrôle du prix de revient (RG23, RG24, RG28) — uniquement après clôture */}
-      {dossier.statut_production === "TERMINE" && (
+      {dossier.statut_production === "TERMINE" && peutConsulterControle && (
         <Card sx={{ boxShadow: 1 }}>
           <CardContent>
-            <Stack direction="row" alignItems="center" spacing={1.25} sx={{ mb: 2 }}>
+            <Stack direction="row" spacing={1.25} sx={{ mb: 2, alignItems: "center" }}>
               <PastilleIcone icone={<FactCheckIcon sx={{ fontSize: 18 }} />} taille={32} />
               <Box>
                 <Typography variant="h6" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
@@ -1753,13 +2046,19 @@ export default function DossierDetailPage() {
               </Box>
             </Stack>
 
+            <AlerteSection
+              message={erreurChargementControle}
+              onRetry={chargerControle}
+              disabled={chargementControle}
+            />
+
             {chargementControle && (
               <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
                 <CircularProgress size={28} />
               </Box>
             )}
 
-            {!chargementControle && lignesDevis.length > 0 && (
+            {!chargementControle && !erreurChargementControle && lignesDevis.length > 0 && (
               <Stack spacing={2}>
                 {lignesDevis.map((ligne) => {
                   const controle = controles.find((c) => c.composant === ligne.composant);
@@ -1770,12 +2069,9 @@ export default function DossierDetailPage() {
                     >
                       <Stack
                         direction="row"
-                        justifyContent="space-between"
-                        alignItems="center"
                         spacing={1.5}
-                        flexWrap="wrap"
                         useFlexGap
-                        sx={{ mb: 1.5 }}
+                        sx={{ mb: 1.5, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}
                       >
                         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                           {t("dossierDetail.composantLigne", { ordre: ligne.composant_ordre, designation: ligne.composant_designation })}
@@ -1793,6 +2089,13 @@ export default function DossierDetailPage() {
                           {t("dossierDetail.remarqueLigne", { remarque: ligne.remarque })}
                         </Typography>
                       )}
+                      {erreursDetailControle[controle?.id] && (
+                        <AlerteSection
+                          message={erreursDetailControle[controle.id]}
+                          onRetry={chargerControle}
+                          disabled={chargementControle}
+                        />
+                      )}
                       {controle ? (
                         <>
                           <ResultatControle controle={controle} parComposant />
@@ -1804,7 +2107,10 @@ export default function DossierDetailPage() {
                             erreur={erreursActionControle[controle.id]}
                             surCalculer={gererCalculControle}
                             surCorriger={ouvrirCorrectionControle}
-                            surCloturer={(c) => setConfirmationCloture(c)}
+                            surCloturer={(c) => {
+                              setErreursActionControle((s) => ({ ...s, [c.id]: "" }));
+                              setConfirmationCloture(c);
+                            }}
                           />
                         </>
                       ) : peutGererProduction ? (
@@ -1818,6 +2124,7 @@ export default function DossierDetailPage() {
                           onSoumettre={gererSoumissionControle}
                           enCours={enCours}
                           erreur={erreursControle[String(ligne.composant)]}
+                          erreursChamps={erreursChampsControle[String(ligne.composant)]}
                         />
                       ) : (
                         <Typography variant="body2" color="text.secondary">
@@ -1830,9 +2137,16 @@ export default function DossierDetailPage() {
               </Stack>
             )}
 
-            {!chargementControle && lignesDevis.length === 0 && (
+            {!chargementControle && !erreurChargementControle && lignesDevis.length === 0 && (
               controles[0] ? (
                 <>
+                  {erreursDetailControle[controles[0].id] && (
+                    <AlerteSection
+                      message={erreursDetailControle[controles[0].id]}
+                      onRetry={chargerControle}
+                      disabled={chargementControle}
+                    />
+                  )}
                   <ResultatControle controle={controles[0]} />
                   {/* Module 8 : la fiche globale porte matière ET production auto-calculées. */}
                   <PanneauModule8
@@ -1842,7 +2156,10 @@ export default function DossierDetailPage() {
                     erreur={erreursActionControle[controles[0].id]}
                     surCalculer={gererCalculControle}
                     surCorriger={ouvrirCorrectionControle}
-                    surCloturer={(c) => setConfirmationCloture(c)}
+                    surCloturer={(c) => {
+                      setErreursActionControle((s) => ({ ...s, [c.id]: "" }));
+                      setConfirmationCloture(c);
+                    }}
                   />
                 </>
               ) : peutGererProduction ? (
@@ -1856,6 +2173,7 @@ export default function DossierDetailPage() {
                   onSoumettre={gererSoumissionControle}
                   enCours={enCours}
                   erreur={erreursControle.global}
+                  erreursChamps={erreursChampsControle.global}
                 />
               ) : (
                 <Box sx={{ textAlign: "center", py: 3 }}>
@@ -1877,6 +2195,7 @@ export default function DossierDetailPage() {
         couleur={confirmationStatutDossier === "TERMINE" ? "success" : confirmationStatutDossier === "EN_COURS" ? "warning" : "primary"}
         texteConfirmer={confirmationStatutDossier ? tRef("statutsProduction", confirmationStatutDossier, LIBELLES_STATUT_PRODUCTION) : t("commun.confirmer")}
         enCours={enCours}
+        erreur={erreur}
         onConfirmer={() => gererChangementStatutDossier(confirmationStatutDossier)}
         onAnnuler={() => setConfirmationStatutDossier(null)}
         message={
@@ -1890,7 +2209,12 @@ export default function DossierDetailPage() {
 
       {/* Module 8 (§7) : correction manuelle justifiée — motif obligatoire,
           auteur et date posés par le backend, valeur auto conservée et journalisée. */}
-      <Dialog open={Boolean(correctionOuverte)} onClose={() => setCorrectionOuverte(null)} maxWidth="sm" fullWidth>
+      <Dialog
+        open={Boolean(correctionOuverte)}
+        onClose={() => { if (!actionControleRef.current) setCorrectionOuverte(null); }}
+        maxWidth="sm"
+        fullWidth
+      >
         <DialogTitle>{t("dossierDetail.m8CorrectionTitre")}</DialogTitle>
         <DialogContent>
           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 2 }}>
@@ -1905,6 +2229,7 @@ export default function DossierDetailPage() {
                 fullWidth
                 value={champsCorrection.champ}
                 onChange={(e) => changerChampCorrection(e.target.value)}
+                disabled={Boolean(actionControle)}
               >
                 <MenuItem value="cout_matieres_reel">{t("dossierDetail.m8ChampMatiere")}</MenuItem>
                 <MenuItem value="cout_temps_machine_reel">{t("dossierDetail.m8ChampProduction")}</MenuItem>
@@ -1916,9 +2241,10 @@ export default function DossierDetailPage() {
                 type="number"
                 size="small"
                 fullWidth
-                inputProps={{ min: 0, step: "0.01" }}
+                slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
                 value={champsCorrection.valeur}
                 onChange={(e) => setChampsCorrection((c) => ({ ...c, valeur: e.target.value }))}
+                disabled={Boolean(actionControle)}
               />
             </Grid>
             <Grid size={{ xs: 12 }}>
@@ -1930,13 +2256,20 @@ export default function DossierDetailPage() {
                 minRows={2}
                 value={champsCorrection.motif}
                 onChange={(e) => setChampsCorrection((c) => ({ ...c, motif: e.target.value }))}
+                disabled={Boolean(actionControle)}
+                slotProps={{ htmlInput: { maxLength: 255 } }}
               />
             </Grid>
           </Grid>
           {erreurCorrection && <Alert severity="error" sx={{ mt: 2 }}>{erreurCorrection}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setCorrectionOuverte(null)}>{t("commun.annuler")}</Button>
+          <Button
+            onClick={() => setCorrectionOuverte(null)}
+            disabled={Boolean(actionControle)}
+          >
+            {t("commun.annuler")}
+          </Button>
           <Button
             variant="contained"
             disabled={
@@ -1959,7 +2292,8 @@ export default function DossierDetailPage() {
         icone={<FactCheckIcon sx={{ fontSize: 24 }} />}
         couleur="success"
         texteConfirmer={t("dossierDetail.m8Cloturer")}
-        enCours={false}
+        enCours={clotureEnCours}
+        erreur={confirmationCloture ? erreursActionControle[confirmationCloture.id] : ""}
         onConfirmer={gererClotureControle}
         onAnnuler={() => setConfirmationCloture(null)}
         message={t("dossierDetail.m8ClotureDialogue")}

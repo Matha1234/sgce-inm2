@@ -25,3 +25,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Artefacts temporaires de la recette locale
+.recette_module131_evidence/.chrome-profile*/
+.recette_module131_evidence/downloads/

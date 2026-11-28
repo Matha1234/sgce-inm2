@@ -104,7 +104,11 @@ class _DossierClotureAvecOptionsMixin:
         self.devis.recalculer_et_sauvegarder_prix_revient()
         self.assertEqual(self.devis.prix_revient, Decimal("2000.00"))
 
-        self.atelier = Atelier.objects.create(nom=Atelier.Nom.SPA)
+        # RG17 (Module 12) : l'ecriture d'un controle est bornee a l'atelier du
+        # Chef ; le Chef de la fixture doit donc etre rattache a cet atelier.
+        self.atelier = Atelier.objects.create(
+            nom=Atelier.Nom.SPA, chef_atelier=self.chef
+        )
         self.dossier = DossierFabrication.objects.create(
             commande=self.commande, atelier=self.atelier,
             statut_production=DossierFabrication.Statut.TERMINE,

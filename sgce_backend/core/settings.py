@@ -41,6 +41,8 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'core.middleware.PresenceMiddleware',
+    # Module 12 : piste d'audit des écritures API (jamais de corps ni jeton).
+    'core.middleware.JournalisationAuditMiddleware',
 ]
 
 ROOT_URLCONF = 'core.urls'
@@ -135,11 +137,80 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 SILENCED_SYSTEM_CHECKS = ['models.W036']
 
 # ── CORS ─────────────────────────────────────────────────────────────────
+# Le frontend et l'API partagent la même origine en production (nginx sert les
+# deux) ; l'authentification repose sur un jeton Bearer, jamais sur un cookie.
+# Les valeurs par défaut sont donc fermées : un `.env` local qui ouvre CORS le
+# fait explicitement, sans qu'un commentaire inline ne casse la lecture.
+def _config_bool(nom, defaut=False):
+    """
+    Lit un booleen du .env en tolerant un commentaire inline.
+
+    ``python-decouple`` compare la valeur brute : ``True  # commentaire``
+    leve « Invalid truth value ». Les fichiers .env locaux du projet
+    contiennent ce type de commentaire, d'ou ce nettoyage minimal.
+    """
+    valeur = config(nom, default=str(defaut))
+    valeur = str(valeur).split('#', 1)[0].strip().lower()
+    return valeur in {'1', 'true', 'yes', 'on', 'oui'}
+
+
+CORS_ALLOW_ALL_ORIGINS = _config_bool('CORS_ALLOW_ALL_ORIGINS', False)
+CORS_ALLOW_CREDENTIALS = _config_bool('CORS_ALLOW_CREDENTIALS', False)
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in config('CORS_ALLOWED_ORIGINS', default=config('FRONTEND_URL', default='http://localhost:5173')).split(',')
     if origin.strip()
 ]
+
+# ── Journalisation d'audit (module 12) ───────────────────────────────────
+# Trace les POST/PUT/PATCH/DELETE de /api/ (méthode, chemin, statut, auteur,
+# IP, durée). Aucun corps, jeton ou mot de passe n'est écrit.
+AUDIT_JOURNALISER_MUTATIONS = _config_bool('AUDIT_JOURNALISER_MUTATIONS', True)
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'standard': {
+            'format': '[{asctime}] {levelname} {name}: {message}',
+            'style': '{',
+        },
+        'audit': {
+            'format': '{asctime} {levelname} {name} {message}',
+            'style': '{',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'standard',
+        },
+        'audit_console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'audit',
+        },
+    },
+    # On reprend explicitement les journaux Django par defaut : definir LOGGING
+    # remplace toute la configuration, et sans ces entrées les messages INFO de
+    # django.server (acces, erreurs applicatives) disparaitraient.
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'django.server': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'sgce.audit': {
+            'handlers': ['audit_console'],
+            'level': str(config('AUDIT_LOG_LEVEL', default='INFO')).split('#', 1)[0].strip(),
+            'propagate': False,
+        },
+    },
+}
 
 # ── HTTPS derrière Nginx ─────────────────────────────────────────────────
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -192,6 +263,9 @@ REST_FRAMEWORK = {
     # routes publiques d'authentification (apps/utilisateurs/throttling.py).
     'DEFAULT_THROTTLE_RATES': {
         'connexion': config('THROTTLE_CONNEXION', default='15/min'),
+        # Plafond par compte : borne la devinette ciblée répartie sur
+        # plusieurs adresses IP (le seuil par IP seul ne suffit pas).
+        'connexion_compte': config('THROTTLE_CONNEXION_COMPTE', default='10/min'),
         'reinitialisation': config('THROTTLE_REINITIALISATION', default='10/hour'),
         'renouvellement': config('THROTTLE_RENOUVELLEMENT', default='60/min'),
     },

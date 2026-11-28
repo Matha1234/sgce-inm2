@@ -99,7 +99,11 @@ class _FixtureGlobaleMixin:
             commande=self.commande,
             prix_revient=Decimal("1500.00"), prix_vente=Decimal("2400.00"),
         )
-        self.atelier = Atelier.objects.create(nom=Atelier.Nom.SPA)
+        # RG17 (Module 12) : l'ecriture d'un controle est bornee a l'atelier du
+        # Chef ; le Chef de la fixture doit donc etre rattache a cet atelier.
+        self.atelier = Atelier.objects.create(
+            nom=Atelier.Nom.SPA, chef_atelier=self.chef
+        )
         self.dossier = DossierFabrication.objects.create(
             commande=self.commande, atelier=self.atelier,
             statut_production=DossierFabrication.Statut.TERMINE,
@@ -205,6 +209,15 @@ class CoutMatieresReelServicesTests(_FixtureGlobaleMixin, TestCase):
         réel du dossier reste 1 200.00.
         """
         self._reserver_et_sortir()
+        # Windows peut attribuer la meme date aux deux ecritures successives.
+        # On fixe explicitement la sortie avant la revision du catalogue pour
+        # tester la regle metier sans dependre de la resolution de l'horloge.
+        sortie = MouvementStock.objects.get(
+            dossier=self.dossier, type_mouvement=MouvementStock.TypeMouvement.SORTIE
+        )
+        MouvementStock.objects.filter(pk=sortie.pk).update(
+            date_mouvement=timezone.now() - timedelta(minutes=1)
+        )
 
         ModificationValeurCatalogue.objects.create(
             cible=ModificationValeurCatalogue.Cible.ARTICLE_COUT_UNITAIRE,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Autocomplete, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent,
   DialogTitle, Divider, IconButton, MenuItem, Paper, Stack, Table, TableBody,
@@ -24,7 +24,8 @@ import {
 import { LIBELLES_NATURE_COMMANDE, LIBELLES_STATUT_COMMANDE } from "../constants/roles";
 import PageHeader, { PastilleIcone } from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { useNotifier } from "../components/common/Notifier";
@@ -32,6 +33,8 @@ import { useLangue } from "../i18n/LangueProvider";
 import { VALEUR_VIDE } from "../i18n/formatters";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
+import { estAdmin } from "../utils/permissions";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 
 const COULEUR_STATUT = {
   EN_ATTENTE: "text.secondary",
@@ -87,7 +90,7 @@ function formaterDateHeure(valeur, locale) {
 
 function LigneInfo({ label, valeur }) {
   return (
-    <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={2}>
+    <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, minWidth: 110 }}>
         {label}
       </Typography>
@@ -115,7 +118,7 @@ export default function OrganismesPage() {
   const { afficherSucces, afficherErreur } = useNotifier();
   const { t, tRef, locale } = useLangue();
   const role = useSelector((state) => state.auth.utilisateur?.role);
-  const peutSupprimer = role === "ADMIN";
+  const peutSupprimer = estAdmin({ role });
 
   const [organismes, setOrganismes] = useState([]);
   const [chargement, setChargement] = useState(true);
@@ -127,6 +130,8 @@ export default function OrganismesPage() {
   const [organismeOuvert, setOrganismeOuvert] = useState(null);
   const [historique, setHistorique] = useState([]);
   const [chargementHistorique, setChargementHistorique] = useState(false);
+  const [erreurFiche, setErreurFiche] = useState("");
+  const [erreurHistorique, setErreurHistorique] = useState("");
 
   const [organismeEnEdition, setOrganismeEnEdition] = useState(null);
   const [enregistrement, setEnregistrement] = useState(false);
@@ -137,6 +142,8 @@ export default function OrganismesPage() {
   const [erreursChamps, setErreursChamps] = useState({});
   const [correspondanceNif, setCorrespondanceNif] = useState(null);
   const [suggestionsNom, setSuggestionsNom] = useState([]);
+  const [erreurVerificationNif, setErreurVerificationNif] = useState("");
+  const [erreurVerificationNom, setErreurVerificationNom] = useState("");
 
   // Module 12 (§7) : gestion du deuxieme niveau, les clients rattaches.
   // `vue` bascule entre la liste des organismes et la vue generale des clients.
@@ -144,10 +151,13 @@ export default function OrganismesPage() {
   // Clients de l'organisme dont la fiche est ouverte (§7.2).
   const [clientsOrganisme, setClientsOrganisme] = useState([]);
   const [chargementClients, setChargementClients] = useState(false);
+  const [erreurClientsFiche, setErreurClientsFiche] = useState("");
   const [rechercheClientFiche, setRechercheClientFiche] = useState("");
   // Vue generale de tous les clients (§7.3), rechargee au changement d'organisme.
   const [clientsTous, setClientsTous] = useState([]);
   const [chargementClientsTous, setChargementClientsTous] = useState(false);
+  const [erreurClientsTous, setErreurClientsTous] = useState("");
+  const [erreurRafraichissementClients, setErreurRafraichissementClients] = useState("");
   const [rechercheClientVue, setRechercheClientVue] = useState("");
   // Edition d'un client (creation/modification), lie a un organisme.
   const [clientEnEdition, setClientEnEdition] = useState(null);
@@ -155,36 +165,56 @@ export default function OrganismesPage() {
   const [erreursClient, setErreursClient] = useState({});
   const [correspondanceClientNif, setCorrespondanceClientNif] = useState(null);
   const [suggestionsClientNom, setSuggestionsClientNom] = useState([]);
+  const [erreurVerificationClientNif, setErreurVerificationClientNif] = useState("");
+  const [erreurVerificationClientNom, setErreurVerificationClientNom] = useState("");
   const [clientASupprimer, setClientASupprimer] = useState(null);
   const [suppressionClientEnCours, setSuppressionClientEnCours] = useState(false);
 
-  useEffect(() => {
-    let actif = true;
-    listerOrganismes()
-      .then((d) => {
-        if (actif) setOrganismes(Array.isArray(d) ? d : d.results || []);
-      })
-      .catch(() => {
-        if (actif) setErreur(t("organismes.chargementErreur"));
-      })
-      .finally(() => {
-        if (actif) setChargement(false);
-      });
-    return () => { actif = false; };
-    // Le chargement initial ne doit pas être relancé à chaque changement de langue :
-    // seul le message d'erreur dépend de `t`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const demandeOrganismes = useRef(0);
+  const demandeClientsTous = useRef(0);
+  const demandeFiche = useRef(0);
+  const demandeClientsFiche = useRef(0);
+  const demandeNif = useRef(0);
+  const demandeNom = useRef(0);
+  const demandeClientNif = useRef(0);
+  const demandeClientNom = useRef(0);
+  const verrouEnregistrement = useRef(false);
+  const verrouSuppression = useRef(false);
+  const verrouEnregistrementClient = useRef(false);
+  const verrouSuppressionClient = useRef(false);
 
-  const organismesFiltres = useMemo(() => {
-    const q = recherche.trim().toLowerCase();
-    if (!q) return organismes;
-    return organismes.filter((o) =>
-      [o.nom, o.type_display, o.nif_stat, o.telephone, o.email, o.contact_principal]
-        .filter(Boolean)
-        .some((champ) => String(champ).toLowerCase().includes(q))
-    );
-  }, [organismes, recherche]);
+  const charger = useCallback(async ({ arrierePlan = false } = {}) => {
+    const demande = ++demandeOrganismes.current;
+    setChargement(true);
+    setErreur("");
+    try {
+      const params = recherche.trim() ? { recherche: recherche.trim() } : undefined;
+      const d = await listerOrganismes(params);
+      if (demande === demandeOrganismes.current) {
+        setOrganismes(Array.isArray(d) ? d : d.results || []);
+      }
+      return true;
+    } catch (err) {
+      if (demande === demandeOrganismes.current) {
+        setErreur(messageErreurApi(err, t, {
+          repli: t(arrierePlan ? "organismes.rafraichissementErreur" : "organismes.chargementErreur"),
+        }));
+      }
+      return false;
+    } finally {
+      if (demande === demandeOrganismes.current) setChargement(false);
+    }
+  }, [recherche, t]);
+
+  useEffect(() => {
+    const minuteur = setTimeout(() => charger(), recherche.trim() ? 250 : 0);
+    return () => {
+      clearTimeout(minuteur);
+      demandeOrganismes.current += 1;
+    };
+  }, [charger, recherche]);
+
+  const organismesFiltres = organismes;
 
   const { cleTri, directionTri, gererTri, donneesTriees } = useTriTableau(organismesFiltres);
   const organismesPaginees = useMemo(
@@ -202,53 +232,124 @@ export default function OrganismesPage() {
   };
 
   const ouvrirFiche = async (organisme) => {
+    const demande = ++demandeFiche.current;
+    demandeClientsFiche.current += 1;
     setOrganismeOuvert(organisme);
     setHistorique([]);
     setChargementHistorique(true);
+    setErreurFiche("");
+    setErreurHistorique("");
     setClientsOrganisme([]);
+    setErreurClientsFiche("");
     setRechercheClientFiche("");
-    setChargementClients(true);
-    try {
-      // Fiche fraîche (compteur de commandes à jour) + historique du client.
-      const [fiche, commandes] = await Promise.all([
-        recupererOrganisme(organisme.id),
-        listerCommandes({ organisme: organisme.id }),
-      ]);
-      setOrganismeOuvert(fiche);
-      setHistorique(Array.isArray(commandes) ? commandes : commandes.results || []);
-      // §7.2 : clients de ce seul organisme, filtres par id reel cote backend.
-      const d = await listerClients({ organisme: organisme.id });
-      setClientsOrganisme(Array.isArray(d) ? d : d.results || []);
-    } catch {
-      setHistorique([]);
-    } finally {
-      setChargementHistorique(false);
-      setChargementClients(false);
+
+    const [fiche, commandes] = await Promise.allSettled([
+      recupererOrganisme(organisme.id),
+      listerCommandes({ organisme: organisme.id }),
+    ]);
+    if (demande !== demandeFiche.current) return;
+
+    if (fiche.status === "fulfilled") {
+      setOrganismeOuvert((actuel) => (actuel?.id === organisme.id ? fiche.value : actuel));
+      setOrganismes((liste) => liste.map((o) => (o.id === fiche.value.id ? { ...o, ...fiche.value } : o)));
+    } else {
+      setErreurFiche(messageErreurApi(fiche.reason, t, { repli: t("organismes.chargementFicheErreur") }));
     }
+
+    if (commandes.status === "fulfilled") {
+      const d = commandes.value;
+      setHistorique(Array.isArray(d) ? d : d.results || []);
+    } else {
+      setErreurHistorique(messageErreurApi(commandes.reason, t, {
+        repli: t("organismes.chargementHistoriqueErreur"),
+      }));
+    }
+    setChargementHistorique(false);
   };
 
   const fermerFiche = () => {
+    demandeFiche.current += 1;
+    demandeClientsFiche.current += 1;
     setOrganismeOuvert(null);
     setHistorique([]);
     setClientsOrganisme([]);
+    setErreurFiche("");
+    setErreurHistorique("");
+    setErreurClientsFiche("");
   };
 
+  const chargerClientsFiche = useCallback(async () => {
+    const organismeId = organismeOuvert?.id;
+    if (!organismeId) return;
+    const demande = ++demandeClientsFiche.current;
+    setChargementClients(true);
+    setErreurClientsFiche("");
+    try {
+      const params = { organisme: organismeId };
+      if (rechercheClientFiche.trim()) params.recherche = rechercheClientFiche.trim();
+      const d = await listerClients(params);
+      if (demande === demandeClientsFiche.current) {
+        setClientsOrganisme(Array.isArray(d) ? d : d.results || []);
+      }
+    } catch (err) {
+      if (demande === demandeClientsFiche.current) {
+        setErreurClientsFiche(messageErreurApi(err, t, { repli: t("clients.chargementFicheErreur") }));
+      }
+    } finally {
+      if (demande === demandeClientsFiche.current) setChargementClients(false);
+    }
+  }, [organismeOuvert?.id, rechercheClientFiche, t]);
+
+  useEffect(() => {
+    if (!organismeOuvert?.id) return undefined;
+    const minuteur = setTimeout(() => chargerClientsFiche(), rechercheClientFiche.trim() ? 250 : 0);
+    return () => {
+      clearTimeout(minuteur);
+      demandeClientsFiche.current += 1;
+    };
+  }, [chargerClientsFiche, organismeOuvert?.id, rechercheClientFiche]);
+
   // §7.3 : la vue generale des clients ne charge que quand elle est activee.
+  const chargerClientsTous = useCallback(async ({ arrierePlan = false } = {}) => {
+    const demande = ++demandeClientsTous.current;
+    setChargementClientsTous(true);
+    setErreurClientsTous("");
+    try {
+      const params = rechercheClientVue.trim() ? { recherche: rechercheClientVue.trim() } : undefined;
+      const d = await listerClients(params);
+      if (demande === demandeClientsTous.current) {
+        setClientsTous(Array.isArray(d) ? d : d.results || []);
+      }
+      return true;
+    } catch (err) {
+      if (demande === demandeClientsTous.current) {
+        setErreurClientsTous(messageErreurApi(err, t, {
+          repli: t(arrierePlan ? "clients.rafraichissementErreur" : "clients.chargementErreur"),
+        }));
+      }
+      return false;
+    } finally {
+      if (demande === demandeClientsTous.current) setChargementClientsTous(false);
+    }
+  }, [rechercheClientVue, t]);
+
   useEffect(() => {
     if (vue !== "clients") return undefined;
-    let actif = true;
-    setChargementClientsTous(true);
-    listerClients()
-      .then((d) => { if (actif) setClientsTous(Array.isArray(d) ? d : d.results || []); })
-      .catch(() => { if (actif) setClientsTous([]); })
-      .finally(() => { if (actif) setChargementClientsTous(false); });
-    return () => { actif = false; };
-  }, [vue]);
+    const minuteur = setTimeout(() => chargerClientsTous(), rechercheClientVue.trim() ? 250 : 0);
+    return () => {
+      clearTimeout(minuteur);
+      demandeClientsTous.current += 1;
+    };
+  }, [chargerClientsTous, rechercheClientVue, vue]);
 
   const ouvrirEdition = (organisme) => {
+    demandeNif.current += 1;
+    demandeNom.current += 1;
     setErreursChamps({});
     setCorrespondanceNif(null);
     setSuggestionsNom([]);
+    setErreurVerificationNif("");
+    setErreurVerificationNom("");
     setOrganismeEnEdition({
       ...CHAMPS_VIDES,
       ...organisme,
@@ -259,14 +360,20 @@ export default function OrganismesPage() {
   // Module 11 : le formulaire « Nouveau client » est autonome — on peut
   // creer un client sans etre en train de creer une commande.
   const ouvrirCreation = () => {
+    demandeNif.current += 1;
+    demandeNom.current += 1;
     setErreursChamps({});
     setCorrespondanceNif(null);
     setSuggestionsNom([]);
+    setErreurVerificationNif("");
+    setErreurVerificationNom("");
     setOrganismeEnEdition({ ...CHAMPS_VIDES });
   };
 
   const verifierNifDoublon = async () => {
+    const demande = ++demandeNif.current;
     const valeur = (organismeEnEdition?.nif_stat || "").trim();
+    setErreurVerificationNif("");
     if (!valeur) {
       setCorrespondanceNif(null);
       return;
@@ -275,15 +382,23 @@ export default function OrganismesPage() {
       // Recherche backend normalisee (Module 10) : la protection reelle
       // reste cote serveur ; ici on signale seulement.
       const d = await listerOrganismes({ nif_stat: valeur });
+      if (demande !== demandeNif.current) return;
       const liste = Array.isArray(d) ? d : d.results || [];
       setCorrespondanceNif(liste.find((o) => o.id !== organismeEnEdition?.id) || null);
-    } catch {
-      setCorrespondanceNif(null);
+    } catch (err) {
+      if (demande === demandeNif.current) {
+        setCorrespondanceNif(null);
+        setErreurVerificationNif(messageErreurApi(err, t, {
+          repli: t("organismes.verificationNifErreur"),
+        }));
+      }
     }
   };
 
   const verifierNomSimilarite = async () => {
+    const demande = ++demandeNom.current;
     const valeur = (organismeEnEdition?.nom || "").trim();
+    setErreurVerificationNom("");
     // Mode creation uniquement : la ressemblance de nom ne vaut pas preuve
     // d'identite (§7) — elle declenche une verification, pas un refus.
     if (!valeur || organismeEnEdition?.id) {
@@ -295,22 +410,34 @@ export default function OrganismesPage() {
       // une simple sous-chaine ne suffirait pas (« Finances » ne matche pas
       // « Ministere des Finances » dans l'autre sens).
       const d = await suggererOrganismesParNom(valeur);
+      if (demande !== demandeNom.current) return;
       const liste = Array.isArray(d) ? d : d.results || [];
       setSuggestionsNom(liste.filter((o) => o.id !== organismeEnEdition?.id).slice(0, 3));
-    } catch {
-      setSuggestionsNom([]);
+    } catch (err) {
+      if (demande === demandeNom.current) {
+        setSuggestionsNom([]);
+        setErreurVerificationNom(messageErreurApi(err, t, {
+          repli: t("organismes.verificationNomErreur"),
+        }));
+      }
     }
   };
 
   const fermerEdition = () => {
-    if (!enregistrement) setOrganismeEnEdition(null);
+    if (verrouEnregistrement.current) return;
+    demandeNif.current += 1;
+    demandeNom.current += 1;
+    setOrganismeEnEdition(null);
   };
 
   const enregistrer = async () => {
+    if (verrouEnregistrement.current) return;
     if (!organismeEnEdition?.nom?.trim()) {
+      setErreursChamps({ nom: t("organismes.nomObligatoire") });
       afficherErreur(t("organismes.nomObligatoire"));
       return;
     }
+    verrouEnregistrement.current = true;
     setEnregistrement(true);
     setErreursChamps({});
     const enCreation = !organismeEnEdition.id;
@@ -324,58 +451,53 @@ export default function OrganismesPage() {
       contact_principal: organismeEnEdition.contact_principal || "",
     };
     try {
+      let enregistre;
       if (enCreation) {
-        const cree = await creerOrganisme(donnees);
-        // Rafraichissement complet : la liste suit l'ordre serveur (nom).
-        const d = await listerOrganismes();
-        setOrganismes(Array.isArray(d) ? d : d.results || []);
+        enregistre = await creerOrganisme(donnees);
+        setOrganismes((liste) => [...liste, enregistre].sort((a, b) => a.nom.localeCompare(b.nom)));
         setPage(0);
-        afficherSucces(t("organismes.clientCree", { nom: cree.nom }));
+        afficherSucces(t("organismes.clientCree", { nom: enregistre.nom }));
       } else {
-        const maj = await modifierOrganisme(organismeEnEdition.id, donnees);
-        setOrganismes((liste) => liste.map((o) => (o.id === maj.id ? { ...o, ...maj } : o)));
-        afficherSucces(t("organismes.modificationReussie", { nom: maj.nom }));
+        enregistre = await modifierOrganisme(organismeEnEdition.id, donnees);
+        setOrganismes((liste) => liste.map((o) => (o.id === enregistre.id ? { ...o, ...enregistre } : o)));
+        afficherSucces(t("organismes.modificationReussie", { nom: enregistre.nom }));
       }
       setOrganismeEnEdition(null);
       setCorrespondanceNif(null);
       setSuggestionsNom([]);
-    } catch (e) {
-      // Le formulaire reste ouvert : les erreurs Django sont affichees champ
-      // par champ (§3), et la raison reelle (doublon NIF/STAT normalise…)
-      // remplace le message generique qui la masquait.
-      const data = e?.response?.data;
-      if (data && typeof data === "object" && !Array.isArray(data)) {
-        const map = {};
-        Object.entries(data).forEach(([champ, msgs]) => {
-          map[champ] = Array.isArray(msgs) ? String(msgs[0]) : String(msgs);
-        });
-        setErreursChamps(map);
-        afficherErreur(map.nif_stat || map.nom || map.email || Object.values(map)[0] || "");
-        if (map.nif_stat) verifierNifDoublon();
-      } else {
-        afficherErreur(
-          data?.detail
-          || t(enCreation ? "organismes.creationErreur" : "organismes.modificationErreur")
-        );
-      }
+      // Une panne du rafraichissement ne doit pas transformer une creation
+      // ou modification reussie en echec de mutation.
+      await charger({ arrierePlan: true });
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      const message = champs._global || messageErreurApi(err, t, {
+        repli: t(enCreation ? "organismes.creationErreur" : "organismes.modificationErreur"),
+        inclurePremierChamp: true,
+      });
+      setErreursChamps({ ...champs, _global: message });
+      afficherErreur(message);
+      if (champs.nif_stat) verifierNifDoublon();
     } finally {
+      verrouEnregistrement.current = false;
       setEnregistrement(false);
     }
   };
 
   const confirmerSuppression = async () => {
-    if (!organismeASupprimer) return;
+    if (!organismeASupprimer || verrouSuppression.current) return;
+    verrouSuppression.current = true;
     setSuppressionEnCours(true);
+    const cible = organismeASupprimer;
     try {
-      await supprimerOrganisme(organismeASupprimer.id);
-      setOrganismes((liste) => liste.filter((o) => o.id !== organismeASupprimer.id));
-      afficherSucces(t("organismes.suppressionReussie", { nom: organismeASupprimer.nom }));
+      await supprimerOrganisme(cible.id);
+      setOrganismes((liste) => liste.filter((o) => o.id !== cible.id));
       setOrganismeASupprimer(null);
-    } catch (e) {
-      afficherErreur(
-        e?.response?.data?.detail || t("organismes.suppressionErreur")
-      );
+      afficherSucces(t("organismes.suppressionReussie", { nom: cible.nom }));
+      await charger({ arrierePlan: true });
+    } catch (err) {
+      afficherErreur(messageErreurApi(err, t, { repli: t("organismes.suppressionErreur") }));
     } finally {
+      verrouSuppression.current = false;
       setSuppressionEnCours(false);
     }
   };
@@ -384,9 +506,13 @@ export default function OrganismesPage() {
   // Sans argument (bouton de la vue generale), le rattachement est choisi
   // dans la dialogue via une liste deroulante rechercheable.
   const ouvrirCreationClient = (organismeId = "", organismeNom = "") => {
+    demandeClientNif.current += 1;
+    demandeClientNom.current += 1;
     setErreursClient({});
     setCorrespondanceClientNif(null);
     setSuggestionsClientNom([]);
+    setErreurVerificationClientNif("");
+    setErreurVerificationClientNom("");
     setClientEnEdition({
       ...CHAMPS_CLIENT_VIDES,
       organisme: organismeId,
@@ -395,38 +521,63 @@ export default function OrganismesPage() {
   };
 
   const ouvrirEditionClient = (client) => {
+    demandeClientNif.current += 1;
+    demandeClientNom.current += 1;
     setErreursClient({});
     setCorrespondanceClientNif(null);
     setSuggestionsClientNom([]);
+    setErreurVerificationClientNif("");
+    setErreurVerificationClientNom("");
     setClientEnEdition({ ...CHAMPS_CLIENT_VIDES, ...client });
   };
 
   const fermerEditionClient = () => {
-    if (!enregistrementClient) setClientEnEdition(null);
+    if (verrouEnregistrementClient.current) return;
+    demandeClientNif.current += 1;
+    demandeClientNom.current += 1;
+    setClientEnEdition(null);
   };
 
   // Recharge les clients de l'organisme courant (fiche + compteur de la liste),
   // et la vue generale si elle est activee. Un seul point de rafraichissement
   // pour creation, modification et suppression.
   const rafraichirClients = async (organismeId) => {
+    const demande = demandeFiche.current;
+    const taches = [];
+    setErreurRafraichissementClients("");
     if (organismeId) {
-      const d = await listerClients({ organisme: organismeId });
-      const liste = Array.isArray(d) ? d : d.results || [];
-      setClientsOrganisme((actuels) => (actuels.length || organismeOuvert ? liste : actuels));
-      // Le compteur de clients de la liste des organismes doit suivre.
-      const fiche = await recupererOrganisme(organismeId);
-      setOrganismes((l) => l.map((o) => (o.id === fiche.id ? { ...o, ...fiche } : o)));
-      setOrganismeOuvert((ouvert) => (ouvert && ouvert.id === fiche.id ? fiche : ouvert));
+      const params = { organisme: organismeId };
+      if (rechercheClientFiche.trim()) params.recherche = rechercheClientFiche.trim();
+      taches.push(listerClients(params), recupererOrganisme(organismeId));
     }
-    if (vue === "clients") {
-      const d = await listerClients();
-      setClientsTous(Array.isArray(d) ? d : d.results || []);
+    if (vue === "clients") taches.push(chargerClientsTous({ arrierePlan: true }));
+
+    const resultats = await Promise.allSettled(taches);
+    let echec = resultats.some((resultat) => resultat.status === "rejected" || resultat.value === false);
+    if (organismeId) {
+      const [clients, fiche] = resultats;
+      if (clients.status === "fulfilled") {
+        const d = clients.value;
+        const liste = Array.isArray(d) ? d : d.results || [];
+        setClientsOrganisme((actuels) => (
+          demande === demandeFiche.current && organismeOuvert?.id === organismeId ? liste : actuels
+        ));
+      }
+      if (fiche.status === "fulfilled") {
+        setOrganismes((l) => l.map((o) => (o.id === fiche.value.id ? { ...o, ...fiche.value } : o)));
+        setOrganismeOuvert((ouvert) => (
+          demande === demandeFiche.current && ouvert?.id === fiche.value.id ? fiche.value : ouvert
+        ));
+      }
     }
+    if (echec) setErreurRafraichissementClients(t("clients.rafraichissementErreur"));
   };
 
   const verifierClientNifDoublon = async () => {
+    const demande = ++demandeClientNif.current;
     const valeur = (clientEnEdition?.nif_stat || "").trim();
     const organismeId = clientEnEdition?.organisme;
+    setErreurVerificationClientNif("");
     if (!valeur || !organismeId) {
       setCorrespondanceClientNif(null);
       return;
@@ -435,31 +586,47 @@ export default function OrganismesPage() {
       // Recherche normalisee ET scopee a l'organisme : un NIF identique dans
       // un autre organisme n'est pas un doublon (spec §6).
       const d = await listerClients({ nif_stat: valeur, organisme: organismeId });
+      if (demande !== demandeClientNif.current) return;
       const liste = Array.isArray(d) ? d : d.results || [];
       setCorrespondanceClientNif(liste.find((c) => c.id !== clientEnEdition?.id) || null);
-    } catch {
-      setCorrespondanceClientNif(null);
+    } catch (err) {
+      if (demande === demandeClientNif.current) {
+        setCorrespondanceClientNif(null);
+        setErreurVerificationClientNif(messageErreurApi(err, t, {
+          repli: t("clients.verificationNifErreur"),
+        }));
+      }
     }
   };
 
   const verifierClientNomSimilarite = async () => {
+    const demande = ++demandeClientNom.current;
     const valeur = (clientEnEdition?.nom || "").trim();
     const organismeId = clientEnEdition?.organisme;
-    if (!valeur || organismeEnEdition?.id || clientEnEdition?.id || !organismeId) {
+    setErreurVerificationClientNom("");
+    if (!valeur || clientEnEdition?.id || !organismeId) {
       setSuggestionsClientNom([]);
       return;
     }
     try {
       const d = await suggererClientsParNom(valeur, organismeId);
+      if (demande !== demandeClientNom.current) return;
       const liste = Array.isArray(d) ? d : d.results || [];
       setSuggestionsClientNom(liste.filter((c) => c.id !== clientEnEdition?.id).slice(0, 3));
-    } catch {
-      setSuggestionsClientNom([]);
+    } catch (err) {
+      if (demande === demandeClientNom.current) {
+        setSuggestionsClientNom([]);
+        setErreurVerificationClientNom(messageErreurApi(err, t, {
+          repli: t("clients.verificationNomErreur"),
+        }));
+      }
     }
   };
 
   const enregistrerClient = async () => {
+    if (verrouEnregistrementClient.current) return;
     if (!clientEnEdition?.nom?.trim()) {
+      setErreursClient({ nom: t("clients.nomObligatoire") });
       afficherErreur(t("clients.nomObligatoire"));
       return;
     }
@@ -472,6 +639,7 @@ export default function OrganismesPage() {
       afficherErreur(t("clients.organismeObligatoire"));
       return;
     }
+    verrouEnregistrementClient.current = true;
     setEnregistrementClient(true);
     setErreursClient({});
     const donnees = {
@@ -484,72 +652,55 @@ export default function OrganismesPage() {
       contact_responsable: clientEnEdition.contact_responsable || "",
     };
     try {
+      let enregistre;
       if (enCreation) {
-        const cree = await creerClient(donnees);
-        afficherSucces(t("clients.cree", { nom: cree.nom }));
+        enregistre = await creerClient(donnees);
+        afficherSucces(t("clients.cree", { nom: enregistre.nom }));
       } else {
-        const maj = await modifierClient(clientEnEdition.id, donnees);
-        afficherSucces(t("clients.modifie", { nom: maj.nom }));
+        enregistre = await modifierClient(clientEnEdition.id, donnees);
+        afficherSucces(t("clients.modifie", { nom: enregistre.nom }));
       }
-      await rafraichirClients(clientEnEdition.organisme);
       setClientEnEdition(null);
       setCorrespondanceClientNif(null);
       setSuggestionsClientNom([]);
-    } catch (e) {
-      const data = e?.response?.data;
-      if (data && typeof data === "object" && !Array.isArray(data)) {
-        const map = {};
-        Object.entries(data).forEach(([champ, msgs]) => {
-          map[champ] = Array.isArray(msgs) ? String(msgs[0]) : String(msgs);
-        });
-        setErreursClient(map);
-        afficherErreur(map.nif_stat || map.nom || map.organisme || map.email || Object.values(map)[0] || "");
-        if (map.nif_stat) verifierClientNifDoublon();
-      } else {
-        afficherErreur(data?.detail || t(enCreation ? "clients.creationErreur" : "clients.modificationErreur"));
-      }
+      await rafraichirClients(clientEnEdition.organisme);
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      const message = champs._global || messageErreurApi(err, t, {
+        repli: t(enCreation ? "clients.creationErreur" : "clients.modificationErreur"),
+        inclurePremierChamp: true,
+      });
+      setErreursClient({ ...champs, _global: message });
+      afficherErreur(message);
+      if (champs.nif_stat) verifierClientNifDoublon();
     } finally {
+      verrouEnregistrementClient.current = false;
       setEnregistrementClient(false);
     }
   };
 
   const confirmerSuppressionClient = async () => {
-    if (!clientASupprimer) return;
+    if (!clientASupprimer || verrouSuppressionClient.current) return;
+    verrouSuppressionClient.current = true;
     setSuppressionClientEnCours(true);
+    const cible = clientASupprimer;
     try {
-      const organismeId = clientASupprimer.organisme;
-      await supprimerClient(clientASupprimer.id);
-      setClientsOrganisme((l) => l.filter((c) => c.id !== clientASupprimer.id));
-      setClientsTous((l) => l.filter((c) => c.id !== clientASupprimer.id));
-      afficherSucces(t("clients.supprime", { nom: clientASupprimer.nom }));
+      await supprimerClient(cible.id);
+      setClientsOrganisme((l) => l.filter((c) => c.id !== cible.id));
+      setClientsTous((l) => l.filter((c) => c.id !== cible.id));
       setClientASupprimer(null);
-      await rafraichirClients(organismeId);
-    } catch (e) {
-      afficherErreur(e?.response?.data?.detail || t("clients.suppressionErreur"));
+      afficherSucces(t("clients.supprime", { nom: cible.nom }));
+      await rafraichirClients(cible.organisme);
+    } catch (err) {
+      afficherErreur(messageErreurApi(err, t, { repli: t("clients.suppressionErreur") }));
     } finally {
+      verrouSuppressionClient.current = false;
       setSuppressionClientEnCours(false);
     }
   };
 
-  const clientsFicheFiltres = useMemo(() => {
-    const q = rechercheClientFiche.trim().toLowerCase();
-    if (!q) return clientsOrganisme;
-    return clientsOrganisme.filter((c) =>
-      [c.nom, c.nif_stat, c.telephone, c.email, c.contact_responsable]
-        .filter(Boolean)
-        .some((champ) => String(champ).toLowerCase().includes(q))
-    );
-  }, [clientsOrganisme, rechercheClientFiche]);
-
-  const clientsVueFiltres = useMemo(() => {
-    const q = rechercheClientVue.trim().toLowerCase();
-    if (!q) return clientsTous;
-    return clientsTous.filter((c) =>
-      [c.nom, c.nif_stat, c.telephone, c.email, c.contact_responsable, c.organisme_nom]
-        .filter(Boolean)
-        .some((champ) => String(champ).toLowerCase().includes(q))
-    );
-  }, [clientsTous, rechercheClientVue]);
+  const clientsFicheFiltres = clientsOrganisme;
+  const clientsVueFiltres = clientsTous;
 
   return (
     <Box sx={{ pb: 4 }}>
@@ -566,8 +717,34 @@ export default function OrganismesPage() {
       />
 
       {erreur && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErreur("")}>
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={(
+            <Button color="inherit" size="small" onClick={charger} disabled={chargement}>
+              {t("commun.reessayer")}
+            </Button>
+          )}
+        >
           {erreur}
+        </Alert>
+      )}
+      {erreurRafraichissementClients && (
+        <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setErreurRafraichissementClients("")}>
+          {erreurRafraichissementClients}
+        </Alert>
+      )}
+      {vue === "clients" && erreurClientsTous && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={(
+            <Button color="inherit" size="small" onClick={chargerClientsTous} disabled={chargementClientsTous}>
+              {t("commun.reessayer")}
+            </Button>
+          )}
+        >
+          {erreurClientsTous}
         </Alert>
       )}
 
@@ -596,8 +773,7 @@ export default function OrganismesPage() {
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between", flexShrink: 0 }}
+        sx={{ mb: 2, justifyContent: "space-between", flexShrink: 0, alignItems: "center" }}
       >
         {vue === "organismes" ? (
           <>
@@ -678,7 +854,7 @@ export default function OrganismesPage() {
                       <Typography variant="body2" sx={{ fontWeight: 700 }}>{client.nombre_commandes ?? 0}</Typography>
                     </TableCell>
                     <TableCell align="center">
-                      <Stack direction="row" spacing={0.25} justifyContent="center">
+                      <Stack direction="row" spacing={0.25} sx={{ justifyContent: "center" }}>
                         <Tooltip title={t("commun.modifier")}>
                           <IconButton size="small" onClick={() => ouvrirEditionClient(client)} sx={{ color: "warning.main" }}>
                             <EditOutlinedIcon fontSize="small" />
@@ -704,7 +880,7 @@ export default function OrganismesPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {!chargementClientsTous && clientsVueFiltres.length === 0 && (
+                {!chargementClientsTous && !erreurClientsTous && clientsVueFiltres.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={8} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {rechercheClientVue ? t("clients.aucunResultat") : t("clients.aucun")}
@@ -719,7 +895,7 @@ export default function OrganismesPage() {
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
         </Box>
-      ) : (
+      ) : erreur && organismesFiltres.length === 0 ? null : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden", bgcolor: "background.paper", mb: 3 }}>
           <TableContainer
             ref={refCadre}
@@ -802,7 +978,7 @@ export default function OrganismesPage() {
                     </TableCell>
                     <TableCell align="center">{formaterDate(organisme.date_creation, locale)}</TableCell>
                     <TableCell align="center">
-                      <Stack direction="row" spacing={0.25} justifyContent="center">
+                      <Stack direction="row" spacing={0.25} sx={{ justifyContent: "center" }}>
                         <Tooltip title={t("organismes.voirFiche")}>
                           <IconButton
                             size="small"
@@ -824,7 +1000,7 @@ export default function OrganismesPage() {
                         {peutSupprimer && (
                           <Tooltip
                             title={
-                              (organisme.nombre_commandes ?? 0) > 0
+                              ((organisme.nombre_commandes ?? 0) > 0 || (organisme.nombre_clients ?? 0) > 0)
                                 ? t("organismes.suppressionImpossible")
                                 : t("commun.supprimer")
                             }
@@ -845,7 +1021,7 @@ export default function OrganismesPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {organismesPaginees.length === 0 && (
+                {!chargement && !erreur && organismesPaginees.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={10} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche
@@ -875,20 +1051,20 @@ export default function OrganismesPage() {
       {/* Fiche : coordonnées + historique des commandes */}
       <Dialog open={Boolean(organismeOuvert)} onClose={fermerFiche} fullWidth maxWidth="md">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
-          <Stack direction="row" alignItems="center" spacing={1.5}>
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
             <PastilleIcone icone={<BusinessIcon sx={{ fontSize: 18 }} />} couleur="primary.main" taille={32} />
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
               {t("organismes.ficheTitre")}
             </Typography>
           </Stack>
-          <IconButton onClick={fermerFiche} size="small">
+          <IconButton onClick={fermerFiche} size="small" aria-label={t("commun.fermer")}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
           {organismeOuvert && (
             <>
-              <Stack direction="row" alignItems="center" spacing={2} sx={{ mb: 2 }}>
+              <Stack direction="row" spacing={2} sx={{ mb: 2, alignItems: "center" }}>
                 <Box
                   sx={{
                     width: 52, height: 52, borderRadius: 2, bgcolor: "primary.main", color: "#fff",
@@ -907,6 +1083,25 @@ export default function OrganismesPage() {
                   </Typography>
                 </Box>
               </Stack>
+
+              {erreurFiche && (
+                <Alert
+                  severity="error"
+                  sx={{ mb: 2 }}
+                  action={(
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={() => ouvrirFiche(organismeOuvert)}
+                      disabled={chargementHistorique}
+                    >
+                      {t("commun.reessayer")}
+                    </Button>
+                  )}
+                >
+                  {erreurFiche}
+                </Alert>
+              )}
 
               <Box
                 sx={{
@@ -932,8 +1127,8 @@ export default function OrganismesPage() {
               {/* Module 12 (§7.2) : clients rattaches a CET organisme uniquement
                   (liste chargee par id reel). On ne melange pas les clients de
                   plusieurs organismes ; l'ajout herite de l'organisme ouvert. */}
-              <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 1 }}>
-                <Stack direction="row" alignItems="center" spacing={1}>
+              <Stack direction="row" spacing={1} sx={{ mb: 1, alignItems: "center", justifyContent: "space-between" }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                   <GroupsIcon sx={{ fontSize: 18, color: "text.secondary" }} />
                   <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                     {t("clients.sectionTitre")}
@@ -957,13 +1152,26 @@ export default function OrganismesPage() {
                 onChange={(e) => setRechercheClientFiche(e.target.value)}
                 sx={{ mb: 1 }}
               />
+              {erreurClientsFiche && (
+                <Alert
+                  severity="error"
+                  sx={{ mb: 1 }}
+                  action={
+                    <Button color="inherit" size="small" onClick={chargerClientsFiche} disabled={chargementClients}>
+                      {t("commun.reessayer")}
+                    </Button>
+                  }
+                >
+                  {erreurClientsFiche}
+                </Alert>
+              )}
               {chargementClients ? (
                 <Box sx={{ display: "flex", justifyContent: "center", py: 2 }}>
                   <CircularProgress size={22} />
                 </Box>
-              ) : clientsFicheFiltres.length === 0 ? (
+              ) : !erreurClientsFiche && clientsFicheFiltres.length === 0 ? (
                 <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
-                  {t("clients.aucunPourOrganisme")}
+                  {rechercheClientFiche ? t("clients.aucunResultat") : t("clients.aucunPourOrganisme")}
                 </Typography>
               ) : (
                 <TableContainer sx={{ maxHeight: 240 }}>
@@ -985,7 +1193,7 @@ export default function OrganismesPage() {
                           <TableCell align="center">{client.telephone || VALEUR_VIDE}</TableCell>
                           <TableCell align="center">{client.contact_responsable || VALEUR_VIDE}</TableCell>
                           <TableCell align="center">
-                            <Stack direction="row" spacing={0.25} justifyContent="center">
+                            <Stack direction="row" spacing={0.25} sx={{ justifyContent: "center" }}>
                               <Tooltip title={t("commun.modifier")}>
                                 <IconButton size="small" onClick={() => ouvrirEditionClient(client)} sx={{ color: "warning.main" }}>
                                   <EditOutlinedIcon fontSize="small" />
@@ -1016,7 +1224,7 @@ export default function OrganismesPage() {
 
               <Divider sx={{ my: 2 }} />
 
-              <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+              <Stack direction="row" spacing={1} sx={{ mb: 1, alignItems: "center" }}>
                 <AssignmentIcon sx={{ fontSize: 18, color: "text.secondary" }} />
                 <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                   {t("organismes.historique")}
@@ -1026,11 +1234,29 @@ export default function OrganismesPage() {
                 </Typography>
               </Stack>
 
+              {erreurHistorique && (
+                <Alert
+                  severity="error"
+                  sx={{ mb: 1 }}
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={() => ouvrirFiche(organismeOuvert)}
+                      disabled={chargementHistorique}
+                    >
+                      {t("commun.reessayer")}
+                    </Button>
+                  }
+                >
+                  {erreurHistorique}
+                </Alert>
+              )}
               {chargementHistorique ? (
                 <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
                   <CircularProgress size={24} />
                 </Box>
-              ) : historique.length === 0 ? (
+              ) : !erreurHistorique && historique.length === 0 ? (
                 <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
                   {t("organismes.aucunHistorique")}
                 </Typography>
@@ -1090,7 +1316,7 @@ export default function OrganismesPage() {
       <Dialog open={Boolean(organismeEnEdition)} onClose={fermerEdition} fullWidth maxWidth="sm">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {organismeEnEdition?.id ? t("organismes.modifierTitre") : t("organismes.nouveauClient")}
-          <IconButton onClick={fermerEdition} size="small" disabled={enregistrement}>
+          <IconButton onClick={fermerEdition} size="small" disabled={enregistrement} aria-label={t("commun.fermer")}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -1105,17 +1331,20 @@ export default function OrganismesPage() {
                 size="small"
                 fullWidth
                 required
+                disabled={enregistrement}
                 error={Boolean(erreursChamps.nom)}
                 value={organismeEnEdition.nom}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, nom: e.target.value }))}
                 onBlur={verifierNomSimilarite}
                 helperText={erreursChamps.nom}
+                slotProps={{ htmlInput: { maxLength: 100 } }}
               />
               <TextField
                 select
                 label={t("organismes.colonnes.type")}
                 size="small"
                 fullWidth
+                disabled={enregistrement}
                 value={organismeEnEdition.type}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, type: e.target.value }))}
                 helperText={t("organismes.indicationType")}
@@ -1128,44 +1357,68 @@ export default function OrganismesPage() {
                 label={t("organismes.colonnes.nifStat")}
                 size="small"
                 fullWidth
+                disabled={enregistrement}
                 error={Boolean(erreursChamps.nif_stat)}
                 value={organismeEnEdition.nif_stat}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, nif_stat: e.target.value }))}
                 onBlur={verifierNifDoublon}
                 helperText={erreursChamps.nif_stat || t("organismes.helperNifStat")}
+                slotProps={{ htmlInput: { maxLength: 30 } }}
               />
               <TextField
                 label={t("organismes.champs.adresse")}
                 size="small"
                 fullWidth
+                disabled={enregistrement}
+                error={Boolean(erreursChamps.adresse)}
                 value={organismeEnEdition.adresse}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, adresse: e.target.value }))}
+                helperText={erreursChamps.adresse}
+                slotProps={{ htmlInput: { maxLength: 255 } }}
               />
               <TextField
                 label={t("organismes.colonnes.telephone")}
                 size="small"
                 fullWidth
+                disabled={enregistrement}
+                error={Boolean(erreursChamps.telephone)}
                 value={organismeEnEdition.telephone}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, telephone: e.target.value }))}
+                helperText={erreursChamps.telephone}
+                slotProps={{ htmlInput: { maxLength: 30 } }}
               />
               <TextField
                 label={t("organismes.colonnes.email")}
                 type="email"
                 size="small"
                 fullWidth
+                disabled={enregistrement}
+                error={Boolean(erreursChamps.email)}
                 value={organismeEnEdition.email}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, email: e.target.value }))}
+                helperText={erreursChamps.email}
+                slotProps={{ htmlInput: { maxLength: 254 } }}
               />
               <TextField
                 label={t("organismes.colonnes.contact")}
                 size="small"
                 fullWidth
+                disabled={enregistrement}
+                error={Boolean(erreursChamps.contact_principal)}
                 value={organismeEnEdition.contact_principal}
                 onChange={(e) => setOrganismeEnEdition((v) => ({ ...v, contact_principal: e.target.value }))}
+                helperText={erreursChamps.contact_principal}
+                slotProps={{ htmlInput: { maxLength: 100 } }}
               />
 
-              {erreursChamps.detail && (
-                <Alert severity="error">{erreursChamps.detail}</Alert>
+              {erreursChamps._global && (
+                <Alert severity="error">{erreursChamps._global}</Alert>
+              )}
+              {erreurVerificationNif && (
+                <Alert severity="warning" sx={{ py: 0.5 }}>{erreurVerificationNif}</Alert>
+              )}
+              {erreurVerificationNom && (
+                <Alert severity="warning" sx={{ py: 0.5 }}>{erreurVerificationNom}</Alert>
               )}
 
               {/* Signalement d'un doublon NIF/STAT : l'agent peut reprendre le
@@ -1178,6 +1431,7 @@ export default function OrganismesPage() {
                     <Button
                       size="small"
                       color="inherit"
+                      disabled={enregistrement}
                       onClick={() => {
                         const clientExistant = correspondanceNif;
                         setOrganismeEnEdition(null);
@@ -1201,6 +1455,7 @@ export default function OrganismesPage() {
                     <Button
                       size="small"
                       color="inherit"
+                      disabled={enregistrement}
                       onClick={() => {
                         const proposition = suggestionsNom[0];
                         setOrganismeEnEdition(null);
@@ -1251,7 +1506,7 @@ export default function OrganismesPage() {
         texteConfirmer={t("commun.supprimer")}
         enCours={suppressionEnCours}
         onConfirmer={confirmerSuppression}
-        onAnnuler={() => { if (!suppressionEnCours) setOrganismeASupprimer(null); }}
+        onAnnuler={() => { if (!verrouSuppression.current) setOrganismeASupprimer(null); }}
       />
 
       {/* Module 12 : creation / modification d'un client rattache a un organisme.
@@ -1260,7 +1515,7 @@ export default function OrganismesPage() {
       <Dialog open={Boolean(clientEnEdition)} onClose={fermerEditionClient} fullWidth maxWidth="sm">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {clientEnEdition?.id ? t("clients.modifierTitre") : t("clients.ajouter")}
-          <IconButton onClick={fermerEditionClient} size="small" disabled={enregistrementClient}>
+          <IconButton onClick={fermerEditionClient} size="small" disabled={enregistrementClient} aria-label={t("commun.fermer")}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -1287,6 +1542,7 @@ export default function OrganismesPage() {
                   filterOptions={filtrerMultiplesChamps}
                   noOptionsText={t("clients.aucunOrganisme")}
                   blurOnSelect
+                  disabled={enregistrementClient}
                   renderOption={(props, o) => (
                     <Box
                       component="li"
@@ -1305,6 +1561,7 @@ export default function OrganismesPage() {
                       {...params}
                       label={t("clients.choisirOrganisme")}
                       size="small"
+                      disabled={enregistrementClient}
                       error={Boolean(erreursClient.organisme)}
                       helperText={erreursClient.organisme}
                     />
@@ -1316,55 +1573,79 @@ export default function OrganismesPage() {
                 size="small"
                 fullWidth
                 required
+                disabled={enregistrementClient}
                 error={Boolean(erreursClient.nom)}
                 value={clientEnEdition.nom}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, nom: e.target.value }))}
                 onBlur={verifierClientNomSimilarite}
                 helperText={erreursClient.nom}
+                slotProps={{ htmlInput: { maxLength: 100 } }}
               />
               <TextField
                 label={t("clients.colonnes.nifStat")}
                 size="small"
                 fullWidth
+                disabled={enregistrementClient}
                 error={Boolean(erreursClient.nif_stat)}
                 value={clientEnEdition.nif_stat}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, nif_stat: e.target.value }))}
                 onBlur={verifierClientNifDoublon}
                 helperText={erreursClient.nif_stat || t("clients.helperNifStat")}
+                slotProps={{ htmlInput: { maxLength: 30 } }}
               />
               <TextField
                 label={t("clients.colonnes.contact")}
                 size="small"
                 fullWidth
+                disabled={enregistrementClient}
+                error={Boolean(erreursClient.contact_responsable)}
                 value={clientEnEdition.contact_responsable}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, contact_responsable: e.target.value }))}
+                helperText={erreursClient.contact_responsable}
+                slotProps={{ htmlInput: { maxLength: 100 } }}
               />
               <TextField
                 label={t("clients.colonnes.telephone")}
                 size="small"
                 fullWidth
+                disabled={enregistrementClient}
+                error={Boolean(erreursClient.telephone)}
                 value={clientEnEdition.telephone}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, telephone: e.target.value }))}
+                helperText={erreursClient.telephone}
+                slotProps={{ htmlInput: { maxLength: 30 } }}
               />
               <TextField
                 label={t("clients.colonnes.email")}
                 type="email"
                 size="small"
                 fullWidth
+                disabled={enregistrementClient}
                 error={Boolean(erreursClient.email)}
                 value={clientEnEdition.email}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, email: e.target.value }))}
                 helperText={erreursClient.email}
+                slotProps={{ htmlInput: { maxLength: 254 } }}
               />
               <TextField
                 label={t("clients.colonnes.adresse")}
                 size="small"
                 fullWidth
+                disabled={enregistrementClient}
+                error={Boolean(erreursClient.adresse)}
                 value={clientEnEdition.adresse}
                 onChange={(e) => setClientEnEdition((v) => ({ ...v, adresse: e.target.value }))}
+                helperText={erreursClient.adresse}
+                slotProps={{ htmlInput: { maxLength: 255 } }}
               />
 
-              {erreursClient.detail && <Alert severity="error">{erreursClient.detail}</Alert>}
+              {erreursClient._global && <Alert severity="error">{erreursClient._global}</Alert>}
+              {erreurVerificationClientNif && (
+                <Alert severity="warning" sx={{ py: 0.5 }}>{erreurVerificationClientNif}</Alert>
+              )}
+              {erreurVerificationClientNom && (
+                <Alert severity="warning" sx={{ py: 0.5 }}>{erreurVerificationClientNom}</Alert>
+              )}
 
               {correspondanceClientNif && (
                 <Alert severity="warning">
@@ -1408,7 +1689,7 @@ export default function OrganismesPage() {
         texteConfirmer={t("commun.supprimer")}
         enCours={suppressionClientEnCours}
         onConfirmer={confirmerSuppressionClient}
-        onAnnuler={() => { if (!suppressionClientEnCours) setClientASupprimer(null); }}
+        onAnnuler={() => { if (!verrouSuppressionClient.current) setClientASupprimer(null); }}
       />
     </Box>
   );

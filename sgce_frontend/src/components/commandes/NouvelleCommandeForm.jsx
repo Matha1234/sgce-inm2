@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Autocomplete, Box, Button, MenuItem, Paper, Stack, TextField, Typography,
 } from "@mui/material";
@@ -10,6 +10,7 @@ import {
 } from "../../api/commandesApi";
 import { useNotifier } from "../common/Notifier";
 import { useLangue } from "../../i18n/LangueProvider";
+import { erreursParChamp, messageErreurApi } from "../../utils/erreursApi";
 
 // Cache module, volontairement hors du composant : la modale se demonte a
 // chaque fermeture, un state React serait donc vide a chaque ouverture —
@@ -26,7 +27,7 @@ const CACHE_CLIENTS = new Map(); // organismeId -> tableau de clients
  *  client → details de la commande dans la modale. */
 function SectionTitre({ numero, titre, aide }) {
   return (
-    <Stack direction="row" spacing={1.25} alignItems="flex-start" sx={{ mb: 1.5 }}>
+    <Stack direction="row" spacing={1.25} sx={{ mb: 1.5, alignItems: "flex-start" }}>
       <Box
         sx={{
           width: 22, height: 22, borderRadius: "50%", flexShrink: 0, mt: 0.25,
@@ -95,7 +96,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
     { value: "ETABLISSEMENT_PUBLIC", label: t("typesOrganisme.ETABLISSEMENT_PUBLIC") },
     { value: "PARTICULIER", label: t("typesOrganisme.PARTICULIER") },
   ], [t]);
-  const [organismes, setOrganismes] = useState([]);
+  const [organismes, setOrganismes] = useState(() => CACHE_ORGANISMES.liste || []);
   const [organismeId, setOrganismeId] = useState("");
   const [nouvelOrganisme, setNouvelOrganisme] = useState({
     nom: "", type: "MINISTERE", adresse: "", nif_stat: "", telephone: "", email: "", contact_principal: "",
@@ -132,73 +133,80 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   const [livraisonSouhaitee, setLivraisonSouhaitee] = useState("");
 
   const [erreur, setErreur] = useState("");
+  const [erreursChamps, setErreursChamps] = useState({});
   const [enCours, setEnCours] = useState(false);
+  const verrouCreationOrganisme = useRef(false);
+  const verrouCreationClient = useRef(false);
+  const verrouCreationCommande = useRef(false);
+  const refOrganisme = useRef(null);
+  const refQuantite = useRef(null);
+  const refErreur = useRef(null);
   // Les listes proviennent du cache module : jamais d'état « chargement »
   // visible, le rendu est direct. Le reseau ne sert qu'a rafraichir
   // silencieusement l'arriere-plan (stale-while-revalidate).
 
   useEffect(() => {
-    if (CACHE_ORGANISMES.liste) {
-      setOrganismes(CACHE_ORGANISMES.liste);
-    } else {
-      // Premier ouverture : on affiche des la reponse, puis on precharge les
-      // clients de chaque organisme pour que le niveau 2 reste instantane.
-      listerOrganismes()
-        .then((d) => {
-          const liste = Array.isArray(d) ? d : d.results || [];
-          CACHE_ORGANISMES.liste = liste;
-          setOrganismes(liste);
-          liste.forEach((org) => {
-            if (CACHE_CLIENTS.has(org.id)) return;
-            listerClients({ organisme: org.id })
-              .then((dc) => CACHE_CLIENTS.set(
-                org.id, Array.isArray(dc) ? dc : dc?.results || []
-              ))
-              .catch(() => {});
-          });
-        })
-        .catch(() => setErreur(t("commandes.form.erreurOrganismes")));
-      return;
-    }
-    // Revalidation silencieuse : le cache s'aligne sans toucher au rendu.
+    let actif = true;
+    const listeCache = CACHE_ORGANISMES.liste;
+    // Le rendu initial vient deja du cache ; cette requete ne fait que le
+    // revalider en arriere-plan, sans spinner ni blocage de la selection.
     listerOrganismes()
       .then((d) => {
         const liste = Array.isArray(d) ? d : d.results || [];
         CACHE_ORGANISMES.liste = liste;
+        if (!actif) return;
         setOrganismes((courant) => (
           courant.length === liste.length ? courant : liste
         ));
+        // Préchargement silencieux : le second niveau reste immédiat même
+        // lorsque l'organisme n'a jamais été ouvert pendant cette session.
+        liste.forEach((org) => {
+          if (CACHE_CLIENTS.has(org.id)) return;
+          listerClients({ organisme: org.id })
+            .then((dc) => CACHE_CLIENTS.set(
+              org.id, Array.isArray(dc) ? dc : dc?.results || []
+            ))
+            .catch(() => {});
+        });
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        if (actif && !listeCache) setErreur(t("commandes.form.erreurOrganismes"));
+      });
+    return () => { actif = false; };
+  }, [t]);
 
   // Module 12 (§4) : des que l'organisme change, on reinitialise completement le
   // niveau client (choix, recherche, formulaires d'ajout) puis on recharge depuis
   // le backend la liste des clients de ce seul organisme. Ainsi aucun client d'un
   // ancien organisme ne peut rester selectionne par erreur.
-  useEffect(() => {
+  const changerOrganisme = (id) => {
+    setOrganismeId(id);
     setClientId("");
     setAfficherNouveauClient(false);
     setNouveauClient({ nom: "", nif_stat: "", adresse: "", telephone: "", email: "", contact_responsable: "" });
     setCorrespondanceClientNif(null);
     setSuggestionsClientNom([]);
-    if (!organismeId) {
-      setClients([]);
-      return;
-    }
-    // Choix direct : la liste des clients provient du cache precharge (voir
-    // tete de fichier) ; si l'organisme est inedit, on le recharge en
-    // arriere-plan sans etat de chargement visible.
-    const enCache = CACHE_CLIENTS.get(organismeId);
-    setClients(enCache || []);
-    if (enCache) return;
+    setClients(id ? CACHE_CLIENTS.get(id) || [] : []);
+    setErreur("");
+    setErreursChamps((courant) => {
+      const suivant = { ...courant };
+      delete suivant.organisme;
+      return suivant;
+    });
+  };
+
+  useEffect(() => {
+    if (!organismeId || CACHE_CLIENTS.has(organismeId)) return undefined;
+    let actif = true;
+    // Cache absent : chargement en arriere-plan, jamais de spinner bloquant.
     listerClients({ organisme: organismeId })
       .then((d) => {
         const liste = Array.isArray(d) ? d : d.results || [];
         CACHE_CLIENTS.set(organismeId, liste);
-        setClients(liste);
+        if (actif) setClients(liste);
       })
-      .catch(() => setClients([]));
+      .catch(() => { if (actif) setClients([]); });
+    return () => { actif = false; };
   }, [organismeId]);
 
   const verifierCorrespondanceNif = async () => {
@@ -235,8 +243,9 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   };
 
   const gererCreationOrganisme = async () => {
-    if (enCoursOrganisme) return;
+    if (verrouCreationOrganisme.current) return;
     if (!nouvelOrganisme.nom.trim()) return;
+    verrouCreationOrganisme.current = true;
     setEnCoursOrganisme(true);
     try {
       const organisme = await creerOrganisme(nouvelOrganisme);
@@ -246,7 +255,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         return maj;
       });
       CACHE_CLIENTS.set(organisme.id, []);
-      setOrganismeId(organisme.id);
+      changerOrganisme(organisme.id);
       setAfficherNouvelOrganisme(false);
       setCorrespondanceNif(null);
       setSuggestionsNom([]);
@@ -265,6 +274,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       );
       verifierCorrespondanceNif();
     } finally {
+      verrouCreationOrganisme.current = false;
       setEnCoursOrganisme(false);
     }
   };
@@ -328,8 +338,9 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
   };
 
   const gererCreationClient = async () => {
-    if (enCoursClient) return;
+    if (verrouCreationClient.current) return;
     if (!nouveauClient.nom.trim() || !organismeId) return;
+    verrouCreationClient.current = true;
     setEnCoursClient(true);
     try {
       // Le rattachement est porte par l'organisme deja selectionne : l'agent ne
@@ -355,19 +366,33 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       );
       verifierCorrespondanceClientNif();
     } finally {
+      verrouCreationClient.current = false;
       setEnCoursClient(false);
     }
   };
 
   const gererSoumission = async (evenement) => {
     evenement.preventDefault();
+    if (verrouCreationCommande.current) return;
     setErreur("");
-
-    if (!organismeId) {
-      setErreur(t("commandes.form.erreurSelectionOrganisme"));
+    const champs = {};
+    const nombreQuantite = Number(quantite);
+    if (!organismeId) champs.organisme = t("commandes.form.erreurSelectionOrganisme");
+    if (!Number.isInteger(nombreQuantite) || nombreQuantite < 1) {
+      champs.quantite = t("commandes.form.erreurQuantite");
+    }
+    setErreursChamps(champs);
+    if (Object.keys(champs).length > 0) {
+      setErreur(Object.values(champs)[0]);
+      requestAnimationFrame(() => {
+        if (champs.organisme) refOrganisme.current?.focus();
+        else if (champs.quantite) refQuantite.current?.focus();
+        else refErreur.current?.focus();
+      });
       return;
     }
 
+    verrouCreationCommande.current = true;
     setEnCours(true);
     try {
       const commande = await creerCommande({
@@ -378,31 +403,45 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         client: clientId || null,
         nature,
         type_document: typeDocument,
-        quantite: Number(quantite),
+        quantite: nombreQuantite,
         atelier,
         delai_contractuel: delaiContractuel || null,
-        // Champ prévu par le modèle et le serializer mais jamais saisi
-        // depuis l'interface : la date souhaitée par le client reste libre
-        // (contrairement au délai contractuel, RG19).
+        // Date préférée du client : libre et distincte du délai contractuel
+        // obligatoire pour les organismes non particuliers (RG19).
         date_livraison_souhaitee: livraisonSouhaitee || null,
       });
       onSuccess?.(commande);
     } catch (err) {
-      const donnees = err.response?.data;
-      if (donnees) {
-        const premierMessage = Object.values(donnees)[0];
-        setErreur(Array.isArray(premierMessage) ? premierMessage[0] : String(premierMessage));
-      } else {
-        setErreur(t("commandes.form.erreurCreation"));
-      }
+      const champs = erreursParChamp(err, t);
+      setErreursChamps(champs);
+      setErreur(champs._global || messageErreurApi(err, t, {
+        repli: t("commandes.form.erreurCreation"),
+        inclurePremierChamp: true,
+      }));
+      requestAnimationFrame(() => {
+        if (champs.organisme) refOrganisme.current?.focus();
+        else if (champs.quantite) refQuantite.current?.focus();
+        else refErreur.current?.focus();
+      });
     } finally {
+      verrouCreationCommande.current = false;
       setEnCours(false);
     }
   };
 
   return (
     <Box component="form" onSubmit={gererSoumission} noValidate>
-      {erreur && <Alert severity="error" sx={{ mb: 2 }}>{erreur}</Alert>}
+      {erreur && (
+        <Alert
+          id="nouvelle-commande-erreur"
+          ref={refErreur}
+          tabIndex={-1}
+          severity="error"
+          sx={{ mb: 2 }}
+        >
+          {erreur}
+        </Alert>
+      )}
 
       {/* ═══ Niveau 1 : organisme client — selection OU frappe du nom ═══ */}
       <Paper variant="outlined" sx={{ p: 2, mb: 2, borderRadius: 2 }}>
@@ -410,7 +449,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
         <Autocomplete
           options={organismes}
           value={organismeSelectionne}
-          onChange={(_, option) => setOrganismeId(option ? option.id : "")}
+          onChange={(_, option) => changerOrganisme(option ? option.id : "")}
           getOptionLabel={(org) => org.nom}
           isOptionEqualToValue={(org, val) => org.id === val?.id}
           filterOptions={filtrerMultiplesChamps}
@@ -437,6 +476,19 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
               label={t("commandes.form.libelleOrganisme")}
               size="small"
               margin="dense"
+              required
+              inputRef={refOrganisme}
+              error={Boolean(erreursChamps.organisme)}
+              helperText={erreursChamps.organisme}
+              slotProps={{
+                ...params.slotProps,
+                htmlInput: {
+                  ...params.slotProps?.htmlInput,
+                  "aria-required": true,
+                  "aria-invalid": Boolean(erreursChamps.organisme),
+                  "aria-describedby": erreursChamps.organisme ? "nouvelle-commande-erreur" : undefined,
+                },
+              }}
             />
           )}
         />
@@ -564,7 +616,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
                     // La correspondance est suffisante pour proposer, jamais
                     // pour forcer : l'agent garde la main (ressemblance de
                     // nom != preuve d'identite, §6).
-                    setOrganismeId(correspondanceNif.id);
+                    changerOrganisme(correspondanceNif.id);
                     setAfficherNouvelOrganisme(false);
                     setCorrespondanceNif(null);
                   }}
@@ -588,7 +640,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
                   size="small"
                   color="inherit"
                   onClick={() => {
-                    setOrganismeId(suggestionsNom[0].id);
+                    changerOrganisme(suggestionsNom[0].id);
                     setAfficherNouvelOrganisme(false);
                     setSuggestionsNom([]);
                   }}
@@ -603,7 +655,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
             </Alert>
           )}
 
-          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
+          <Stack direction="row" spacing={1} sx={{ mt: 1.5, justifyContent: "flex-end" }}>
             <Button
               variant="contained"
               size="small"
@@ -811,7 +863,7 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
             </Alert>
           )}
 
-          <Stack direction="row" spacing={1} justifyContent="flex-end" sx={{ mt: 1.5 }}>
+          <Stack direction="row" spacing={1} sx={{ mt: 1.5, justifyContent: "flex-end" }}>
             <Button
               variant="contained"
               size="small"
@@ -869,8 +921,28 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
           fullWidth
           margin="dense"
           value={quantite}
-          onChange={(e) => setQuantite(e.target.value)}
-          slotProps={{ htmlInput: { min: 1 } }}
+          onChange={(e) => {
+            setQuantite(e.target.value);
+            setErreursChamps((courant) => {
+              const suivant = { ...courant };
+              delete suivant.quantite;
+              return suivant;
+            });
+          }}
+          required
+          inputRef={refQuantite}
+          error={Boolean(erreursChamps.quantite)}
+          helperText={erreursChamps.quantite}
+          slotProps={{
+            htmlInput: {
+              min: 1,
+              step: 1,
+              required: true,
+              "aria-required": true,
+              "aria-invalid": Boolean(erreursChamps.quantite),
+              "aria-describedby": erreursChamps.quantite ? "nouvelle-commande-erreur" : undefined,
+            },
+          }}
         />
 
         <TextField
@@ -912,8 +984,8 @@ export default function NouvelleCommandeForm({ onSuccess, onCancel }) {
       />
       </Paper>
 
-      <Stack direction="row" spacing={1.5} justifyContent="flex-end" sx={{ mt: 3 }}>
-        <Button onClick={onCancel} disabled={enCours} color="inherit">
+      <Stack direction="row" spacing={1.5} sx={{ mt: 3, justifyContent: "flex-end" }}>
+        <Button type="button" onClick={onCancel} disabled={enCours} color="inherit">
           {t("commandes.form.annuler")}
         </Button>
         <Button type="submit" variant="contained" disabled={enCours}>

@@ -16,7 +16,12 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from .models import Utilisateur
-from .throttling import ThrottleConnexion, ThrottleReinitialisation, ThrottleRenouvellement
+from .throttling import (
+    ThrottleConnexion,
+    ThrottleConnexionCompte,
+    ThrottleReinitialisation,
+    ThrottleRenouvellement,
+)
 
 
 class ThrottlingAuthentificationTests(APITestCase):
@@ -33,7 +38,12 @@ class ThrottlingAuthentificationTests(APITestCase):
         # Attention : SimpleRateThrottle fige THROTTLE_RATES a l'import du
         # module DRF, un override_settings ne suffirait pas a le changer.
         taux = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]
-        for classe in (ThrottleConnexion, ThrottleReinitialisation, ThrottleRenouvellement):
+        for classe in (
+            ThrottleConnexion,
+            ThrottleConnexionCompte,
+            ThrottleReinitialisation,
+            ThrottleRenouvellement,
+        ):
             with self.subTest(throttle=classe.__name__):
                 self.assertIn(classe.scope, taux)
                 self.assertTrue(classe().rate)

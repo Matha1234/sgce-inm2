@@ -57,7 +57,7 @@ class OrganismeClient(models.Model):
     nom = models.CharField(max_length=100)
     type = models.CharField(max_length=30, choices=TypeOrganisme.choices)
     nif_stat = models.CharField(
-        max_length=30, blank=True,
+        max_length=30, blank=True, null=True,
         help_text="Numéro d'identification fiscale / statistique.",
     )
     adresse = models.CharField(max_length=255, blank=True)
@@ -74,21 +74,23 @@ class OrganismeClient(models.Model):
         verbose_name = "Organisme client"
         verbose_name_plural = "Organismes clients"
         constraints = [
-            # Unicité du NIF/STAT quand il est renseigné (Module 10, §3.3) :
-            # reprise en base de la règle déjà appliquée par le serializer
-            # (dédoublonnage applicatif existant, couvert par tests). Sur
-            # Oracle, une valeur vide « » est stockée NULL et n'entre pas
-            # dans l'index unique : plusieurs organismes sans NIF restent
-            # autorisés, conformément au dictionnaire du mémoire
-            # (« nif_stat : AN 30, facultatif »). Les valeurs sont
-            # normalisées avant enregistrement (services.normaliser_nif_stat),
-            # donc la contrainte porte sur la même forme que la comparaison
-            # applicative.
+            # Un NIF/STAT renseigné est unique globalement. L'absence est
+            # stockée NULL : SQLite et Oracle autorisent alors plusieurs NULL
+            # dans l'index unique, sans contrainte partielle ni perte de la
+            # protection contre les courses entre deux créations concurrentes.
             models.UniqueConstraint(
                 fields=["nif_stat"],
                 name="uniq_organismes_nif_stat",
             ),
         ]
+
+    def save(self, *args, **kwargs):
+        # Même normalisation pour l'API, l'admin Django et les écritures ORM
+        # directes ; une valeur facultative vide est représentée par NULL.
+        from .services import normaliser_nif_stat
+
+        self.nif_stat = normaliser_nif_stat(self.nif_stat) or None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.nom} ({self.get_type_display()})"
@@ -126,7 +128,7 @@ class Client(models.Model):
         help_text="Nom ou raison sociale du client (obligatoire).",
     )
     nif_stat = models.CharField(
-        max_length=30, blank=True,
+        max_length=30, blank=True, null=True,
         help_text="Numéro d'identification fiscale / statistique propre au client.",
     )
     adresse = models.CharField(max_length=255, blank=True)
@@ -144,40 +146,23 @@ class Client(models.Model):
         verbose_name_plural = "Clients"
         ordering = ["nom"]
         constraints = [
-            # Unicite du NIF/STAT *a l'interieur d'un meme organisme* (spec
-            # §6 : « si la regle d'unicite depend de l'organisme... examinez
-            # les regles metier avant d'ajouter une contrainte »). On ne pose
-            # PAS d'unicite globale : rien n'etablit qu'un NIF ne peut pas
-            # etre partage entre deux organismes distincts.
-            #
-            # La condition (~Q(nif_stat="")) exclut les NIF vides : plusieurs
-            # clients sans NIF doivent pouvoir coexister dans un meme
-            # organisme. Sans elle, la cle composite (organisme, nif_stat)
-            # serait appliquee par Oracle meme quand nif_stat est NULL (car
-            # organisme_id est NOT NULL) : un seul client sans NIF serait
-            # admis par organisme, et le deuxieme déclencherait ORA-00001
-            # (verifie en test). Ce comportement Oracle invalide une cle
-            # unique composite simple ici.
-            #
-            # Portee reelle de la contrainte : sur Oracle, un index partiel
-            # n'est pas supporte, donc Django n'emets AUCUN SQL pour cette
-            # contrainte conditionnelle (sqlmigrate 0017 : « no-op »). Elle
-            # reste posee pour lintention declarative et pour les backends
-            # qui supportent les index partiels (dev/CI sur SQLite ou
-            # Postgres : la regle y est alors enforcee en base). Sur Oracle,
-            # l'unicite du NIF dans un organisme est donc garantie par la
-            # couche applicative : le serializer ClientSerializer appelle
-            # trouver_conflit_client_nif_stat (scope organisme, meme
-            # normalisation normaliser_nif_stat que le Module 10) et refuse
-            # en 400 ; c'est le backend qui valide, jamais le seul frontend
-            # (spec §8). Le filet IntegrityError du serializer reste en
-            # place pour les backends ou la contrainte est active en base.
+            # Unicité du NIF/STAT renseigné *dans un même organisme* : le
+            # même identifiant peut exister dans deux organismes distincts.
+            # Les valeurs absentes sont NULL, ce qui laisse plusieurs clients
+            # sans NIF dans un organisme sur SQLite comme sur Oracle. La
+            # contrainte reste inconditionnelle pour protéger les courses en
+            # base, y compris sur Oracle qui ne gère pas les index partiels.
             models.UniqueConstraint(
                 fields=["organisme", "nif_stat"],
-                condition=~Q(nif_stat=""),
                 name="uniq_client_nif_par_organisme",
             ),
         ]
+
+    def save(self, *args, **kwargs):
+        from .services import normaliser_nif_stat
+
+        self.nif_stat = normaliser_nif_stat(self.nif_stat) or None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.nom} ({self.organisme.nom})"

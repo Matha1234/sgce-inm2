@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Box, CircularProgress, IconButton, MenuItem, Paper,
+  Alert, Box, Button, CircularProgress, IconButton, MenuItem, Paper,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead,
   TableRow, TextField, Tooltip, Typography,
 } from "@mui/material";
@@ -13,13 +13,15 @@ import { listerDossiers } from "../api/commandesApi";
 import { LIBELLES_STATUT_PRODUCTION } from "../constants/roles";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import BoutonExport from "../components/common/BoutonExport";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDate } from "../i18n/formatters";
+import { messageErreurApi } from "../utils/erreursApi";
 
 const COULEUR_TEXTE_STATUT_PRODUCTION = {
   CREE: "text.secondary",
@@ -53,12 +55,33 @@ export default function DossiersListPage() {
     Object.fromEntries(OPTIONS_STATUT.map((o) => [o.code, o.libelle])),
     [OPTIONS_STATUT]);
 
-  useEffect(() => {
-    listerDossiers()
+  const charger = useCallback(() => {
+    setChargement(true);
+    setErreur("");
+    return listerDossiers()
       .then((d) => setDossiers(normaliser(d)))
-      .catch(() => setErreur(t("production.erreurChargement")))
+      .catch((err) => setErreur(
+        messageErreurApi(err, t, { repli: t("production.erreurChargement") })
+      ))
       .finally(() => setChargement(false));
-  }, []);
+  }, [t]);
+
+  useEffect(() => {
+    let actif = true;
+    listerDossiers()
+      .then((d) => {
+        if (actif) setDossiers(normaliser(d));
+      })
+      .catch((err) => {
+        if (actif) {
+          setErreur(messageErreurApi(err, t, { repli: t("production.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (actif) setChargement(false);
+      });
+    return () => { actif = false; };
+  }, [t]);
 
   const dossiersFiltres = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -78,7 +101,7 @@ export default function DossiersListPage() {
     OPTIONS_STATUT.forEach((o) => { if (o.code) c[o.code] = 0; });
     dossiers.forEach((d) => { if (c[d.statut_production] !== undefined) c[d.statut_production] += 1; });
     return c;
-  }, [dossiers]);
+  }, [dossiers, OPTIONS_STATUT]);
 
   const { cleTri, directionTri, gererTri, donneesTriees } = useTriTableau(dossiersFiltres);
   const dossiersPaginees = useMemo(
@@ -105,13 +128,24 @@ export default function DossiersListPage() {
         titreVariant="h6"
       />
 
-      {erreur && <Alert severity="error" sx={{ mb: 2 }}>{erreur}</Alert>}
+      {erreur && (
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={charger} disabled={chargement}>
+              {t("commun.reessayer")}
+            </Button>
+          }
+        >
+          {erreur}
+        </Alert>
+      )}
 
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between" }}
+        sx={{ mb: 2, alignItems: "center", justifyContent: "space-between" }}
       >
         <SearchField
           valeur={recherche}
@@ -201,7 +235,7 @@ export default function DossiersListPage() {
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
         </Box>
-      ) : (
+      ) : erreur ? null : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
           <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
             <Table stickyHeader size="small">

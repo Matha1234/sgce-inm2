@@ -1,0 +1,1494 @@
+{
+  "startedAt": "2026-11-28T20:59:03.323Z",
+  "checks": {
+    "login_keyboard_tab": {
+      "status": "PASS",
+      "detail": {
+        "tag": "INPUT",
+        "role": null,
+        "ariaLabel": null,
+        "id": "_r_6_",
+        "type": "password",
+        "label": "Mot de passe *",
+        "passwordField": null,
+        "passwordToggle": null,
+        "inDialog": false
+      }
+    },
+    "authentication": {
+      "status": "PASS",
+      "detail": {
+        "path": "/",
+        "hasAccessToken": true
+      }
+    },
+    "dashboard": {
+      "status": "PASS",
+      "detail": {
+        "title": "SGCFC-INM — Imprimerie Nationale de Madagascar",
+        "textLength": 702,
+        "cardCount": 10,
+        "hasAverageMargin": true
+      }
+    },
+    "autocomplete": {
+      "status": "PASS",
+      "detail": {
+        "initialAutocomplete": [
+          {
+            "label": "Organisme client *",
+            "value": "",
+            "role": "combobox",
+            "ariaExpanded": "false",
+            "ariaAutocomplete": "list",
+            "ariaControls": null,
+            "className": "MuiInputBase-input MuiOutlinedInput-input MuiAutocomplete-input MuiAutocomplete-inputFocused css-1rs17zc"
+          },
+          {
+            "label": "Client (organisme qui passe la commande)",
+            "value": "",
+            "role": "combobox",
+            "ariaExpanded": "false",
+            "ariaAutocomplete": "list",
+            "ariaControls": null,
+            "className": "MuiInputBase-input MuiOutlinedInput-input Mui-disabled MuiAutocomplete-input MuiAutocomplete-inputFocused css-1rs17zc"
+          }
+        ],
+        "organization": {
+          "options": [
+            "Ministère Recette 131Ministère · RECETTE-131",
+            "Organisme M131 Valide 20261127Ministère · M131-ORG-20261127",
+            "Organisme fictif (test IA)Établissement public"
+          ],
+          "semantics": {
+            "role": "combobox",
+            "ariaExpanded": "true",
+            "ariaAutocomplete": "list",
+            "ariaControls": "_r_o_-listbox",
+            "ariaActiveDescendant": "_r_o_-option-0",
+            "highlightedOption": "Ministère Recette 131Ministère · RECETTE-131",
+            "activeIsInput": true,
+            "listboxCount": 1,
+            "optionRoleCount": 3,
+            "optionCount": 3
+          },
+          "selected": "Ministère Recette 131"
+        },
+        "client": {
+          "options": [
+            "BlankA131—",
+            "BlankB131—",
+            "Direction Recette 131Client Recette",
+            "DupC131DUP131"
+          ],
+          "semantics": {
+            "role": "combobox",
+            "ariaExpanded": "true",
+            "ariaAutocomplete": "list",
+            "ariaControls": "_r_s_-listbox",
+            "ariaActiveDescendant": "_r_s_-option-0",
+            "highlightedOption": "BlankA131—",
+            "activeIsInput": true,
+            "listboxCount": 1,
+            "optionRoleCount": 4,
+            "optionCount": 4
+          },
+          "selected": "BlankA131"
+        }
+      }
+    },
+    "rg19_fr": {
+      "status": "PASS",
+      "detail": {
+        "passed": true,
+        "alerts": [
+          "Le délai contractuel est obligatoire pour une commande étatique (RG19)."
+        ],
+        "invalidFields": [],
+        "matched": [
+          "délai contractuel",
+          "obligatoire",
+          "étatique"
+        ]
+      }
+    },
+    "rg19_en": {
+      "status": "PASS",
+      "detail": {
+        "passed": true,
+        "alerts": [
+          "The contractual deadline is required for a government order (RG19)."
+        ],
+        "invalidFields": [],
+        "matched": [
+          "contractual deadline",
+          "required",
+          "government order"
+        ]
+      }
+    },
+    "rg19_mg": {
+      "status": "PASS",
+      "detail": {
+        "passed": true,
+        "alerts": [
+          "Tsy maintsy fenoina ny daty farany ara-datra ho an'ny kaomandy fanjakana (RG19)."
+        ],
+        "invalidFields": [],
+        "matched": [
+          "daty farany ara-datra",
+          "tsy maintsy",
+          "fanjakana"
+        ]
+      }
+    },
+    "autocomplete_cached": {
+      "status": "PASS",
+      "detail": {
+        "elapsedMs": 1238,
+        "optionCount": 3,
+        "spinnerCount": 0
+      }
+    },
+    "order_list_dates": {
+      "status": "PASS",
+      "detail": {
+        "headers": [
+          "Délai contractuel",
+          "Livraison souhaitée"
+        ],
+        "values": [
+          "20/12/2026",
+          "10/12/2026",
+          "20/12/2026",
+          "—",
+          "20/12/2026",
+          "23/12/2026",
+          "16/12/2026",
+          "—",
+          "16/12/2026",
+          "19/12/2026"
+        ],
+        "rawIsoDates": [],
+        "localizedDates": [
+          "20/12/2026",
+          "10/12/2026",
+          "20/12/2026",
+          "20/12/2026",
+          "23/12/2026",
+          "16/12/2026",
+          "16/12/2026",
+          "19/12/2026"
+        ]
+      }
+    },
+    "sortable_aria": {
+      "status": "PASS",
+      "detail": {
+        "sortStates": [
+          "none",
+          "ascending",
+          "descending"
+        ]
+      }
+    },
+    "order_exports": {
+      "status": "PASS",
+      "detail": {
+        "exports": [
+          {
+            "format": "PDF",
+            "url": "blob:http://127.0.0.1:3001/4c0efbed-d648-41f2-8b5d-bb80422341aa",
+            "size": 164121,
+            "type": "application/pdf",
+            "filename": "Commandes_1795899646698.pdf"
+          },
+          {
+            "format": "Excel",
+            "url": "blob:http://127.0.0.1:3001/b7e5ff86-fd4b-4313-8caa-a5678215b3aa",
+            "size": 34184,
+            "type": "",
+            "filename": "Commandes_1795899650950.xlsx"
+          }
+        ],
+        "wordOnList": "disabled"
+      }
+    },
+    "order_dates": {
+      "status": "PASS",
+      "detail": {
+        "contractual": [
+          "SPA",
+          "Délai contractuel",
+          "20/12/2026",
+          "Livraison souhaitée"
+        ],
+        "requested": [
+          "20/12/2026",
+          "Livraison souhaitée",
+          "23/12/2026",
+          "Date de commande"
+        ],
+        "hasLocalizedDate": true,
+        "rawContractualDatePresent": false
+      }
+    },
+    "order_word_export": {
+      "status": "PASS",
+      "detail": {
+        "url": "blob:http://127.0.0.1:3001/c0082c55-8cc9-4cf8-bf02-9258954a5bbf",
+        "size": 35146,
+        "type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "filename": "Devis_CMD-2026-0002_1795899661131.docx"
+      }
+    },
+    "password_toggles": {
+      "status": "PASS",
+      "detail": {
+        "passwordToggles": [
+          {
+            "ariaLabel": "Afficher le mot de passe",
+            "ariaPressed": "false",
+            "tabIndex": 0
+          },
+          {
+            "ariaLabel": "Afficher le mot de passe",
+            "ariaPressed": "false",
+            "tabIndex": 0
+          }
+        ],
+        "toggleAfterSpace": [
+          "true",
+          "false"
+        ],
+        "passwordTypesAfterSpace": [
+          {
+            "label": "Mot de passe *",
+            "type": "text"
+          },
+          {
+            "label": "Confirmer le mot de passe *",
+            "type": "password"
+          }
+        ]
+      }
+    },
+    "password_keyboard": {
+      "status": "PASS",
+      "detail": {
+        "trail": [
+          {
+            "tag": "INPUT",
+            "role": null,
+            "ariaLabel": null,
+            "id": "_r_5j_",
+            "type": "text",
+            "label": "Mot de passe *",
+            "passwordField": "0",
+            "passwordToggle": null,
+            "inDialog": true
+          },
+          {
+            "tag": "BUTTON",
+            "role": null,
+            "ariaLabel": "Masquer le mot de passe",
+            "id": "",
+            "type": "button",
+            "label": "Mot de passe *",
+            "passwordField": null,
+            "passwordToggle": "0",
+            "inDialog": true
+          },
+          {
+            "tag": "INPUT",
+            "role": null,
+            "ariaLabel": null,
+            "id": "_r_5l_",
+            "type": "password",
+            "label": "Confirmer le mot de passe *",
+            "passwordField": "1",
+            "passwordToggle": null,
+            "inDialog": true
+          },
+          {
+            "tag": "BUTTON",
+            "role": null,
+            "ariaLabel": "Afficher le mot de passe",
+            "id": "",
+            "type": "button",
+            "label": "Confirmer le mot de passe *",
+            "passwordField": null,
+            "passwordToggle": "1",
+            "inDialog": true
+          }
+        ],
+        "passwordFieldsReached": [
+          "0",
+          "1"
+        ],
+        "passwordTogglesReached": [
+          "0",
+          "1"
+        ]
+      }
+    },
+    "responsive_dashboard_1366x768": {
+      "status": "PASS",
+      "detail": {
+        "innerWidth": 1366,
+        "innerHeight": 768,
+        "visibilityState": "visible",
+        "documentClientWidth": 1366,
+        "documentScrollWidth": 1366,
+        "bodyClientWidth": 1366,
+        "bodyScrollWidth": 1366,
+        "horizontalOverflow": false,
+        "mainClientWidth": 1171,
+        "mainTextLength": 702,
+        "sidebarWidth": 179,
+        "dashboardLoaded": true,
+        "tables": []
+      }
+    },
+    "responsive_dashboard_768x1024": {
+      "status": "PASS",
+      "detail": {
+        "innerWidth": 768,
+        "innerHeight": 1024,
+        "visibilityState": "visible",
+        "documentClientWidth": 768,
+        "documentScrollWidth": 768,
+        "bodyClientWidth": 768,
+        "bodyScrollWidth": 768,
+        "horizontalOverflow": false,
+        "mainClientWidth": 573,
+        "mainTextLength": 702,
+        "sidebarWidth": 179,
+        "dashboardLoaded": true,
+        "tables": []
+      }
+    },
+    "responsive_dashboard_390x844": {
+      "status": "PASS",
+      "detail": {
+        "innerWidth": 390,
+        "innerHeight": 844,
+        "visibilityState": "visible",
+        "documentClientWidth": 390,
+        "documentScrollWidth": 390,
+        "bodyClientWidth": 390,
+        "bodyScrollWidth": 390,
+        "horizontalOverflow": false,
+        "mainClientWidth": 338,
+        "mainTextLength": 702,
+        "sidebarWidth": 51,
+        "dashboardLoaded": true,
+        "tables": []
+      }
+    },
+    "responsive_orders_390x844": {
+      "status": "PASS",
+      "detail": {
+        "innerWidth": 390,
+        "innerHeight": 844,
+        "visibilityState": "visible",
+        "documentClientWidth": 390,
+        "documentScrollWidth": 390,
+        "bodyClientWidth": 390,
+        "bodyScrollWidth": 390,
+        "horizontalOverflow": false,
+        "mainClientWidth": 338,
+        "mainTextLength": 815,
+        "sidebarWidth": 51,
+        "dashboardLoaded": false,
+        "tables": [
+          {
+            "clientWidth": 304,
+            "scrollWidth": 1070,
+            "internallyScrollable": true
+          }
+        ]
+      }
+    },
+    "console_warnings": {
+      "status": "PASS",
+      "detail": {
+        "expectedValidationErrors": [
+          {
+            "status": 400,
+            "url": "http://127.0.0.1:3001/api/commandes/",
+            "page": "http://127.0.0.1:3001/commandes/nouvelle"
+          },
+          {
+            "status": 400,
+            "url": "http://127.0.0.1:3001/api/commandes/",
+            "page": "http://127.0.0.1:3001/commandes/nouvelle"
+          },
+          {
+            "status": 400,
+            "url": "http://127.0.0.1:3001/api/commandes/",
+            "page": "http://127.0.0.1:3001/commandes/nouvelle"
+          }
+        ],
+        "unexpectedNetworkErrors": [],
+        "relevantConsole": []
+      }
+    }
+  },
+  "consoleEvents": [
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "url": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "url": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "url": "http://127.0.0.1:3001/commandes/nouvelle"
+    }
+  ],
+  "networkErrors": [
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    }
+  ],
+  "downloads": [
+    {
+      "event": "begin",
+      "url": "blob:http://127.0.0.1:3001/4c0efbed-d648-41f2-8b5d-bb80422341aa",
+      "suggestedFilename": "Commandes_1795899646698.pdf"
+    },
+    {
+      "event": "begin",
+      "url": "blob:http://127.0.0.1:3001/b7e5ff86-fd4b-4313-8caa-a5678215b3aa",
+      "suggestedFilename": "Commandes_1795899650950.xlsx"
+    },
+    {
+      "event": "begin",
+      "url": "blob:http://127.0.0.1:3001/c0082c55-8cc9-4cf8-bf02-9258954a5bbf",
+      "suggestedFilename": "Devis_CMD-2026-0002_1795899661131.docx"
+    }
+  ],
+  "screenshots": [
+    {
+      "name": "dashboard-1366x768",
+      "path": "K:\\STAGE M2 IMPRIMERIE NATIONNALE\\ProjetINM\\sgce-inm2\\sgce_frontend\\.recette_module131_evidence\\dashboard-1366x768.png",
+      "innerWidth": 1366,
+      "innerHeight": 768,
+      "visibilityState": "visible",
+      "documentClientWidth": 1366,
+      "documentScrollWidth": 1366,
+      "bodyClientWidth": 1366,
+      "bodyScrollWidth": 1366,
+      "horizontalOverflow": false,
+      "mainClientWidth": 1171,
+      "mainTextLength": 702,
+      "sidebarWidth": 179,
+      "dashboardLoaded": true,
+      "tables": []
+    },
+    {
+      "name": "dashboard-768x1024",
+      "path": "K:\\STAGE M2 IMPRIMERIE NATIONNALE\\ProjetINM\\sgce-inm2\\sgce_frontend\\.recette_module131_evidence\\dashboard-768x1024.png",
+      "innerWidth": 768,
+      "innerHeight": 1024,
+      "visibilityState": "visible",
+      "documentClientWidth": 768,
+      "documentScrollWidth": 768,
+      "bodyClientWidth": 768,
+      "bodyScrollWidth": 768,
+      "horizontalOverflow": false,
+      "mainClientWidth": 573,
+      "mainTextLength": 702,
+      "sidebarWidth": 179,
+      "dashboardLoaded": true,
+      "tables": []
+    },
+    {
+      "name": "dashboard-390x844",
+      "path": "K:\\STAGE M2 IMPRIMERIE NATIONNALE\\ProjetINM\\sgce-inm2\\sgce_frontend\\.recette_module131_evidence\\dashboard-390x844.png",
+      "innerWidth": 390,
+      "innerHeight": 844,
+      "visibilityState": "visible",
+      "documentClientWidth": 390,
+      "documentScrollWidth": 390,
+      "bodyClientWidth": 390,
+      "bodyScrollWidth": 390,
+      "horizontalOverflow": false,
+      "mainClientWidth": 338,
+      "mainTextLength": 702,
+      "sidebarWidth": 51,
+      "dashboardLoaded": true,
+      "tables": []
+    },
+    {
+      "name": "commandes-390x844",
+      "path": "K:\\STAGE M2 IMPRIMERIE NATIONNALE\\ProjetINM\\sgce-inm2\\sgce_frontend\\.recette_module131_evidence\\commandes-390x844.png",
+      "innerWidth": 390,
+      "innerHeight": 844,
+      "visibilityState": "visible",
+      "documentClientWidth": 390,
+      "documentScrollWidth": 390,
+      "bodyClientWidth": 390,
+      "bodyScrollWidth": 390,
+      "horizontalOverflow": false,
+      "mainClientWidth": 338,
+      "mainTextLength": 815,
+      "sidebarWidth": 51,
+      "dashboardLoaded": false,
+      "tables": [
+        {
+          "clientWidth": 304,
+          "scrollWidth": 1070,
+          "internallyScrollable": true
+        }
+      ]
+    }
+  ],
+  "networkResponses": [
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/login",
+      "mimeType": "text/html",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/index-D5fkDKGd.css",
+      "mimeType": "text/css",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/rolldown-runtime-Dd_uD5pT.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/formatters-DMMLt5H3.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/useControlled-DhNvGsn4.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Select-Dr3Rnkuo.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/usePreviousProps-nqQOPAy5.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/LangueProvider-CMieiA7L.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/index-DHy-HLfn.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/logo-inm-CmvU5MXM.png",
+      "mimeType": "image/png",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/logo-inm.png",
+      "mimeType": "image/png",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/auth/login/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/login"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/",
+      "mimeType": "text/html",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/Select-Dr3Rnkuo.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/useControlled-DhNvGsn4.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/LangueProvider-CMieiA7L.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/formatters-DMMLt5H3.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/rolldown-runtime-Dd_uD5pT.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/index-DHy-HLfn.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/index-D5fkDKGd.css",
+      "mimeType": "text/css",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/usePreviousProps-nqQOPAy5.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 304,
+      "url": "http://127.0.0.1:3001/assets/logo-inm-CmvU5MXM.png",
+      "mimeType": "image/png",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/DashboardHomePage-D6huyMgf.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Grid-BgZdRkq_.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Tabs-C1QLtPni.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CardContent-BzUsYLql.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/catalogueApi-BxGRCx_6.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/commandesApi-D8zxRr0l.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/BoutonExport-CdHipnFi.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/WarningAmber-CqwXVV3V.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/controleApi-odGVc1NF.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Refresh-DMLiTOYE.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CartesTableauBord--9zDEZNV.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/dossiers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/ateliers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/controles/tableau-bord/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/composants-a-reviser/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CommandeCreatePage-DAveo1rm.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Add-Ce-dYAI6.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Autocomplete-Bcp7Ov4a.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/AddCircleOutlined-RZ9J5HB3.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/NouvelleCommandeForm-B0WN_cIW.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNSIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBmaWxsPSJXaW5kb3dUZXh0IiBkPSJNMjAgM2gtMVYxaC0ydjJIN1YxSDV2Mkg0Yy0xLjEgMC0yIC45LTIgMnYxNmMwIDEuMS45IDIgMiAyaDE2YzEuMSAwIDItLjkgMi0yVjVjMC0xLjEtLjktMi0yLTJ6bTAgMThINFY4aDE2djEzeiIvPjxwYXRoIGZpbGw9Im5vbmUiIGQ9Ik0wIDBoMjR2MjRIMHoiLz48L3N2Zz4=",
+      "mimeType": "image/svg+xml",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/organismes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/clients/?organisme=3",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/clients/?organisme=1",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/clients/?organisme=2",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/organismes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/organismes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 400,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/organismes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/ateliers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/dossiers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/controles/tableau-bord/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes/nouvelle"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CommandesListPage-Dctefsf7.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/TableContainer--_kGbV8r.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/TableRow-DnJdFWr3.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/tableau-BzngmUxT.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CommandeDetailContent-a6wAwgbb.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/DeleteOutlined-cKGDVr2W.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/EditOutlined-vv0PCiaU.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/FactCheck-CTs7qMDY.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/FolderOpen-BfYfhtyw.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/prix-kJH90Fwv.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/SearchField-C1YTEUXE.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/Search-CV5l3uIt.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/FormControlLabel-BQ5IWIEa.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/organismes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/composants-a-reviser/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/dossiers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/ateliers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/controles/tableau-bord/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/composants-a-reviser/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/exportateur-DIzO648J.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/jspdf.plugin.autotable-knrFLnck.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/jspdf.es.min-DlEXvIvJ.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/logo-inm-CmvU5MXM.png",
+      "mimeType": "image/png",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/exceljs.min-BlBoJHbU.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/33/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/produits/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/dist-0qivlxpA.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/UtilisateursPage-CWGBWnbt.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/utilisateurs"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/VisibilityOutlined-D75JFXsy.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/utilisateurs"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/utilisateurs/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/utilisateurs"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/dossiers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/ateliers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/StockPage-B_lDBE9O.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/History-C4K2Jlg_.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/controles/tableau-bord/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/HistoriqueValeursDialog-CaovXc6P.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/stock"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/composants-a-reviser/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/dossiers"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/CataloguePage-D8LPQJFW.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/dossiers"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/dossiers"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/factures"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/factures"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/DossiersListPage-CPwy3Ik7.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/factures"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/assets/FacturesListPage-rhD95SDG.js",
+      "mimeType": "text/javascript",
+      "page": "http://127.0.0.1:3001/factures"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/mouvements/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/factures"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/utilisateurs"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/familles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/utilisateurs"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/postes-de-charge/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/produits/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/factures/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/ateliers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/utilisateurs/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/catalogue/composants-a-reviser/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/controles/tableau-bord/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/dossiers/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/articles/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/messages/recus/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/notifications/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/"
+    },
+    {
+      "status": 200,
+      "url": "http://127.0.0.1:3001/api/commandes/",
+      "mimeType": "application/json",
+      "page": "http://127.0.0.1:3001/commandes"
+    }
+  ],
+  "navigations": [
+    {
+      "requestedUrl": "http://127.0.0.1:3001/login",
+      "frameId": "5178254F88CDD4213779AD4A9EDE5E7C",
+      "loaderId": "C3D89672B223F5E598C73E91A5AE32CF",
+      "isDownload": false
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/",
+      "frameId": "5178254F88CDD4213779AD4A9EDE5E7C",
+      "loaderId": "CD1D712727EC93B9A01BCA487CCF88AE",
+      "isDownload": false
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes/nouvelle",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes/nouvelle",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/utilisateurs",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/stock",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/catalogue",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/dossiers",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/factures",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/utilisateurs",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/",
+      "mode": "spa"
+    },
+    {
+      "requestedUrl": "http://127.0.0.1:3001/commandes",
+      "mode": "spa"
+    }
+  ],
+  "initialAutocomplete": [
+    {
+      "label": "Organisme client *",
+      "value": "",
+      "role": "combobox",
+      "ariaExpanded": "false",
+      "ariaAutocomplete": "list",
+      "ariaControls": null,
+      "className": "MuiInputBase-input MuiOutlinedInput-input MuiAutocomplete-input MuiAutocomplete-inputFocused css-1rs17zc"
+    },
+    {
+      "label": "Client (organisme qui passe la commande)",
+      "value": "",
+      "role": "combobox",
+      "ariaExpanded": "false",
+      "ariaAutocomplete": "list",
+      "ariaControls": null,
+      "className": "MuiInputBase-input MuiOutlinedInput-input Mui-disabled MuiAutocomplete-input MuiAutocomplete-inputFocused css-1rs17zc"
+    }
+  ],
+  "finishedAt": "2026-11-28T21:01:56.115Z"
+}

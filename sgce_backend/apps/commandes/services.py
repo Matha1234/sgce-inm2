@@ -444,9 +444,9 @@ def correspondances_nif_stat(valeur_brute):
     if not normalise:
         return []
 
-    queryset = OrganismeClient.objects.exclude(nif_stat="").only(
-        "id", "nom", "nif_stat"
-    )
+    queryset = OrganismeClient.objects.exclude(nif_stat="").exclude(
+        nif_stat__isnull=True
+    ).only("id", "nom", "nif_stat")
     # Cas frequent : la valeur en base est deja normalisee -> requete exacte.
     exactes = list(queryset.filter(nif_stat=normalise))
     if exactes:
@@ -569,7 +569,7 @@ def correspondances_client_nif_stat(valeur_brute, organisme_pk):
 
     queryset = Client.objects.filter(organisme_id=organisme_pk).exclude(
         nif_stat=""
-    ).only("id", "nom", "nif_stat", "organisme_id")
+    ).exclude(nif_stat__isnull=True).only("id", "nom", "nif_stat", "organisme_id")
     exactes = list(queryset.filter(nif_stat=normalise))
     if exactes:
         return [

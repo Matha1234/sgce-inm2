@@ -81,9 +81,16 @@ export default function PaginationBar({
         </Typography>
       </Box>
 
-      <Stack direction="row" alignItems="center" spacing={0.5}>
+      <Stack
+        component="nav"
+        aria-label={t("pagination.navigation")}
+        direction="row"
+        spacing={0.5}
+        sx={{ alignItems: "center" }}
+      >
         <IconButton
           size="small"
+          aria-label={t("pagination.pagePrecedente")}
           disabled={page === 0}
           onClick={() => onPageChange(page - 1)}
           sx={{ "&.Mui-disabled": { color: "text.disabled" } }}
@@ -103,6 +110,8 @@ export default function PaginationBar({
               key={numero}
               size="small"
               variant={numero - 1 === page ? "contained" : "text"}
+              aria-label={t("pagination.pageNumero", { page: numero })}
+              aria-current={numero - 1 === page ? "page" : undefined}
               onClick={() => onPageChange(numero - 1)}
               sx={{
                 minWidth: 30,
@@ -121,6 +130,7 @@ export default function PaginationBar({
         )}
         <IconButton
           size="small"
+          aria-label={t("pagination.pageSuivante")}
           disabled={page >= nombrePages - 1}
           onClick={() => onPageChange(page + 1)}
           sx={{ "&.Mui-disabled": { color: "text.disabled" } }}

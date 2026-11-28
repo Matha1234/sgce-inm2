@@ -51,7 +51,7 @@ export default function SelecteurLangue({ variante = "clair" }) {
         onClose={() => setAncrage(null)}
         anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
         transformOrigin={{ vertical: "top", horizontal: "right" }}
-        PaperProps={{ sx: { minWidth: 190 } }}
+        slotProps={{ paper: { sx: { minWidth: 190 } } }}
       >
         <Box sx={{ px: 2, py: 1 }}>
           <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.4 }}>
@@ -74,8 +74,10 @@ export default function SelecteurLangue({ variante = "clair" }) {
             <ListItemText
               primary={option.libelle}
               secondary={option.court}
-              primaryTypographyProps={{ fontSize: 14, fontWeight: option.code === langue ? 700 : 500 }}
-              secondaryTypographyProps={{ fontSize: 10.5 }}
+              slotProps={{
+                primary: { fontSize: 14, fontWeight: option.code === langue ? 700 : 500 },
+                secondary: { fontSize: 10.5 },
+              }}
             />
           </MenuItem>
         ))}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, CircularProgress, MenuItem, Paper, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
@@ -11,13 +11,15 @@ import { useNavigate } from "react-router-dom";
 import { listerDevis } from "../api/commandesApi";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import BoutonExport from "../components/common/BoutonExport";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
+import { messageErreurApi } from "../utils/erreursApi";
 
 function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees?.results || [];
@@ -37,22 +39,41 @@ export default function DevisListPage() {
   const [page, setPage] = useState(0);
   const [surPage, setSurPage] = useState(5);
 
-  const charger = () => {
+  const charger = useCallback(() => {
     setChargement(true);
     setErreur("");
     const params = {};
     if (filtreValide === "true" || filtreValide === "false") {
       params.valide = filtreValide;
     }
-    listerDevis(params)
+    return listerDevis(params)
       .then((d) => setDevis(normaliser(d)))
-      .catch(() => setErreur(t("devis.erreurChargement")))
+      .catch((err) => setErreur(
+        messageErreurApi(err, t, { repli: t("devis.erreurChargement") })
+      ))
       .finally(() => setChargement(false));
-  };
+  }, [filtreValide, t]);
 
   useEffect(() => {
-    charger();
-  }, [filtreValide]);
+    let actif = true;
+    const params = {};
+    if (filtreValide === "true" || filtreValide === "false") {
+      params.valide = filtreValide;
+    }
+    listerDevis(params)
+      .then((d) => {
+        if (actif) setDevis(normaliser(d));
+      })
+      .catch((err) => {
+        if (actif) {
+          setErreur(messageErreurApi(err, t, { repli: t("devis.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (actif) setChargement(false);
+      });
+    return () => { actif = false; };
+  }, [filtreValide, t]);
 
   const devisFiltres = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -89,7 +110,15 @@ export default function DevisListPage() {
       />
 
       {erreur && (
-        <Alert severity="error" sx={{ mb: 2 }}>
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={charger} disabled={chargement}>
+              {t("commun.reessayer")}
+            </Button>
+          }
+        >
           {erreur}
         </Alert>
       )}
@@ -97,8 +126,7 @@ export default function DevisListPage() {
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between" }}
+        sx={{ mb: 2, alignItems: "center", justifyContent: "space-between" }}
       >
         <SearchField
           valeur={recherche}
@@ -175,7 +203,7 @@ export default function DevisListPage() {
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
         </Box>
-      ) : (
+      ) : erreur ? null : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
           <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
             <Table stickyHeader size="small" sx={{ tableLayout: "fixed", width: "100%", "& .MuiTableCell-head": { whiteSpace: "normal", wordBreak: "break-word" } }}>

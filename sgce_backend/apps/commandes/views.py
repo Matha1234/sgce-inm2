@@ -724,6 +724,13 @@ class EtapeProductionListCreateView(FiltrageParAtelierDuChef, LectureOuEcritureC
     serializer_class = EtapeProductionSerializer
     champ_atelier = "dossier__atelier"
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        dossier_id = self.request.query_params.get("dossier")
+        if dossier_id:
+            queryset = queryset.filter(dossier_id=dossier_id)
+        return queryset
+
 
 class EtapeProductionDetailView(
     FiltrageParAtelierDuChef, LectureOuEcritureChefAtelier, generics.RetrieveUpdateAPIView

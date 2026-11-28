@@ -24,6 +24,7 @@ from .serializers import UtilisateurAdminSerializer, UtilisateurAnnuaireSerializ
 from .services import notifier_suppression_compte
 from .throttling import (
     ThrottleConnexion,
+    ThrottleConnexionCompte,
     ThrottleReinitialisation,
     ThrottleRenouvellement,
 )
@@ -59,7 +60,9 @@ class ConnexionJWTView(TokenObtainPairView):
     """
 
     serializer_class = ConnexionJWTSerializer
-    throttle_classes = [ThrottleConnexion]
+    # Double plafond : par adresse IP (poste/attaquant) et par compte
+    # (devinette ciblee repartie sur plusieurs adresses).
+    throttle_classes = [ThrottleConnexion, ThrottleConnexionCompte]
 
 
 class RefreshJWTView(TokenRefreshView):
@@ -308,6 +311,8 @@ class UtilisateurDetailView(generics.RetrieveUpdateDestroyAPIView):
     GET/PATCH/PUT/DELETE /api/utilisateurs/<id>/ (Admin)
 
     - Interdit de se desactiver / se supprimer soi-meme
+    - Interdit de modifier son propre role (escalade / verrouillage)
+    - Interdit de retirer le dernier Administrateur actif
     - Envoie un email avant suppression du compte
     """
 
@@ -315,19 +320,63 @@ class UtilisateurDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = UtilisateurAdminSerializer
     permission_classes = [IsAdmin]
 
+    @staticmethod
+    def _nombre_admins_actifs():
+        return Utilisateur.objects.filter(
+            role=Utilisateur.Role.ADMIN, is_active=True
+        ).count()
+
     def perform_update(self, serializer):
         instance = self.get_object()
-        desactivation_de_soi = (
-            instance.pk == self.request.user.pk
-            and serializer.validated_data.get("is_active") is False
-        )
+        donnees = serializer.validated_data
+        est_soi_meme = instance.pk == self.request.user.pk
+
+        if (
+            est_soi_meme
+            and "role" in donnees
+            and donnees["role"] != instance.role
+        ):
+            raise PermissionDenied(
+                "Vous ne pouvez pas modifier votre propre rôle : un "
+                "Administrateur ne doit pas pouvoir s'élever ou se retirer "
+                "lui-même des privilèges."
+            )
+
+        desactivation_de_soi = est_soi_meme and donnees.get("is_active") is False
         if desactivation_de_soi:
             raise PermissionDenied("Vous ne pouvez pas désactiver votre propre compte.")
+
+        # RG14 : l'application doit conserver au moins un Administrateur actif.
+        # Sans ce garde-fou, le dernier Admin pouvait se retirer le rôle ou
+        # désactiver le dernier compte d'administration et verrouiller l'accès
+        # à la gestion des utilisateurs.
+        perd_le_role_admin = (
+            instance.is_active
+            and instance.role == Utilisateur.Role.ADMIN
+            and donnees.get("role", instance.role) != Utilisateur.Role.ADMIN
+        )
+        est_desactive = instance.is_active and donnees.get("is_active") is False
+        if (perd_le_role_admin or est_desactive) and self._nombre_admins_actifs() <= 1:
+            raise PermissionDenied(
+                "Impossible : ce compte est le dernier Administrateur actif. "
+                "Désignez d'abord un autre Administrateur."
+            )
+
         serializer.save()
 
     def perform_destroy(self, instance):
         if instance.pk == self.request.user.pk:
             raise PermissionDenied("Vous ne pouvez pas supprimer votre propre compte.")
+
+        if (
+            instance.role == Utilisateur.Role.ADMIN
+            and instance.is_active
+            and self._nombre_admins_actifs() <= 1
+        ):
+            raise PermissionDenied(
+                "Impossible : ce compte est le dernier Administrateur actif. "
+                "Désignez d'abord un autre Administrateur."
+            )
 
         # Email AVANT suppression (l'adresse doit encore etre disponible)
         notifier_suppression_compte(instance)

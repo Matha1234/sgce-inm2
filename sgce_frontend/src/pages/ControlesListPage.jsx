@@ -16,12 +16,13 @@ import { LIBELLES_RESULTAT_CONTROLE } from "../constants/roles";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDate, formaterNombre } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
 import PaginationBar from "../components/common/PaginationBar";
 import BoutonExport from "../components/common/BoutonExport";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import { CarteDonutLegende } from "../components/common/CartesTableauBord";
+import { estAdmin as roleEstAdmin } from "../utils/permissions";
 
 const COULEUR_TEXTE_RESULTAT = {
   SOUS_MARGE: "error.main",
@@ -164,7 +165,7 @@ function Panneau({ titre, sousTitre, children }) {
 
 export default function ControlesListPage() {
   const { utilisateur } = useSelector((state) => state.auth);
-  const estAdmin = utilisateur?.role === "ADMIN";
+  const estAdmin = roleEstAdmin(utilisateur);
   const { t, tRef, locale } = useLangue();
 
   const [chargement, setChargement] = useState(true);
@@ -319,7 +320,7 @@ export default function ControlesListPage() {
       {/* Indicateurs — même présentation que le tableau de bord */}
       {estAdmin && indicateurs && (
         <Stack spacing={1.5} sx={{ mb: 3 }}>
-          <Grid container spacing={1.5} alignItems="stretch">
+          <Grid container spacing={1.5} sx={{ alignItems: "stretch" }}>
             <Grid size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: "flex" }}>
               <Box sx={{ width: "100%" }}>
                 <CarteIndicateur
@@ -358,7 +359,7 @@ export default function ControlesListPage() {
           </Grid>
 
           {rentabiliteSegments.length > 0 && (
-            <Grid container spacing={1.5} alignItems="stretch">
+            <Grid container spacing={1.5} sx={{ alignItems: "stretch" }}>
               <Grid size={{ xs: 12, md: 6 }} sx={{ display: "flex" }}>
                 <Box sx={{ width: "100%" }}>
                   <Panneau titre={t("dashboard.panneaux.resultatsControle")} sousTitre={t("dashboard.panneaux.repartitionMarges")}>
@@ -374,7 +375,6 @@ export default function ControlesListPage() {
       <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
         <Stack
           direction="row"
-          alignItems="center"
           spacing={1.25}
           sx={{
             px: 2,
@@ -383,6 +383,7 @@ export default function ControlesListPage() {
             borderColor: "divider",
             bgcolor: "background.default",
             flexShrink: 0,
+            alignItems: "center",
           }}
         >
           <FactCheckIcon color="primary" fontSize="small" />

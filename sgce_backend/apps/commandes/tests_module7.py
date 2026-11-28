@@ -692,6 +692,27 @@ class GardeClotureDossierTests(_ExecutionReelleMixin, TestCase):
         self.assertEqual(reponse.status_code, 400, reponse.data)
         self.assertIn("dossier", reponse.data)
 
+    def test_un_dossier_cloture_refuse_l_ajout_et_la_modification_d_une_etape(self):
+        self.assertEqual(self._cloturer().status_code, 200)
+        nombre_initial = self.dossier_spa.etapes.count()
+        creation = self.client.post(
+            "/api/etapes/",
+            {"dossier": self.dossier_spa.id, "ordre": 2, "libelle": "Ajout interdit"},
+            format="json",
+        )
+        self.assertEqual(creation.status_code, 400, creation.data)
+        self.assertIn("dossier", creation.data)
+        self.assertEqual(self.dossier_spa.etapes.count(), nombre_initial)
+
+        modification = self.client.patch(
+            f"/api/etapes/{self.etape.id}/",
+            {"libelle": "Modification interdite"},
+            format="json",
+        )
+        self.assertEqual(modification.status_code, 400, modification.data)
+        self.etape.refresh_from_db()
+        self.assertEqual(self.etape.libelle, "Impression")
+
     def test_un_dossier_cloture_refuse_demarrer_et_terminer(self):
         execution = self._execution()
         self.assertEqual(self._cloturer().status_code, 200)

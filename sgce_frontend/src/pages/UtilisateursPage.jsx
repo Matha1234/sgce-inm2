@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Avatar, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, IconButton, InputAdornment, Menu, MenuItem, Paper,
@@ -32,12 +32,14 @@ import AvatarStatut from "../components/common/AvatarStatut";
 import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { VALEUR_VIDE } from "../i18n/formatters";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
 import BoutonExport from "../components/common/BoutonExport";
 import { urlMedia } from "../utils/media";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 
 const COMPTE_VIDE = {
   username: "",
@@ -72,7 +74,7 @@ function formaterDate(valeur, locale) {
 
 function LigneInfo({ label, valeur }) {
   return (
-    <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={2}>
+    <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, minWidth: 120 }}>
         {label}
       </Typography>
@@ -86,11 +88,12 @@ function LigneInfo({ label, valeur }) {
 export default function UtilisateursPage() {
   const { t, tRef, locale } = useLangue();
   const { utilisateur: utilisateurConnecte } = useSelector((state) => state.auth);
-  const { afficherSucces } = useNotifier();
+  const { afficherSucces, afficherErreur } = useNotifier();
 
   const [utilisateurs, setUtilisateurs] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
+  const [erreurAction, setErreurAction] = useState("");
   const [recherche, setRecherche] = useState("");
   const [page, setPage] = useState(0);
   const [surPage, setSurPage] = useState(5);
@@ -102,6 +105,11 @@ export default function UtilisateursPage() {
   const [voirMotDePasse, setVoirMotDePasse] = useState(false);
   const [voirConfirmation, setVoirConfirmation] = useState(false);
   const [erreurFormulaire, setErreurFormulaire] = useState("");
+  const [erreursFormulaire, setErreursFormulaire] = useState({});
+  const verrouEnregistrement = useRef(false);
+  const verrouActivation = useRef(false);
+  const verrouRole = useRef(false);
+  const verrouSuppression = useRef(false);
 
   const [dialogueConfirmationActivation, setDialogueConfirmationActivation] = useState({
     ouvert: false, utilisateur: null,
@@ -109,34 +117,57 @@ export default function UtilisateursPage() {
   const [ancrageRole, setAncrageRole] = useState(null);
   const [utilisateurRoleCible, setUtilisateurRoleCible] = useState(null);
   const [confirmationRole, setConfirmationRole] = useState(null);
+  const [activationEnCours, setActivationEnCours] = useState(false);
+  const [roleEnCours, setRoleEnCours] = useState(false);
 
   const [utilisateurAVoir, setUtilisateurAVoir] = useState(null);
   const [confirmationSuppression, setConfirmationSuppression] = useState(null);
   const [suppressionEnCours, setSuppressionEnCours] = useState(false);
 
-  const charger = async (silencieux = false) => {
-    if (!silencieux) setChargement(true);
-    if (!silencieux) setErreur("");
+  const charger = useCallback(async (silencieux = false) => {
+    if (!silencieux) {
+      setChargement(true);
+      setErreur("");
+    }
     try {
       const data = await listerUtilisateurs();
       setUtilisateurs(normaliser(data));
-    } catch {
-      if (!silencieux) setErreur(t("utilisateurs.chargementErreur"));
+      setErreur("");
+    } catch (err) {
+      if (!silencieux) {
+        setErreur(messageErreurApi(err, t, { repli: t("utilisateurs.chargementErreur") }));
+      }
     } finally {
       if (!silencieux) setChargement(false);
     }
-  };
+  }, [t]);
 
   // Rafraîchit la liste en arrière-plan pour garder l'indicateur « en ligne »
   // à jour, sans réafficher le chargement ni gêner une édition en cours.
   useEffect(() => {
-    charger();
+    let actif = true;
+    listerUtilisateurs()
+      .then((data) => {
+        if (!actif) return;
+        setUtilisateurs(normaliser(data));
+        setErreur("");
+      })
+      .catch((err) => {
+        if (actif) {
+          setErreur(messageErreurApi(err, t, { repli: t("utilisateurs.chargementErreur") }));
+        }
+      })
+      .finally(() => {
+        if (actif) setChargement(false);
+      });
     const intervalle = setInterval(() => {
       if (!document.hidden) charger(true);
     }, 60000);
-    return () => clearInterval(intervalle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      actif = false;
+      clearInterval(intervalle);
+    };
+  }, [charger, t]);
 
   const utilisateursFiltres = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -173,6 +204,7 @@ export default function UtilisateursPage() {
     setVoirMotDePasse(false);
     setVoirConfirmation(false);
     setErreurFormulaire("");
+    setErreursFormulaire({});
     setDialogueOuvert(true);
   };
 
@@ -191,6 +223,7 @@ export default function UtilisateursPage() {
     setVoirMotDePasse(false);
     setVoirConfirmation(false);
     setErreurFormulaire("");
+    setErreursFormulaire({});
     setDialogueOuvert(true);
   };
 
@@ -198,7 +231,15 @@ export default function UtilisateursPage() {
     const { password, password_confirm } = formulaire;
     if (!utilisateurEnEdition) {
       if (!password) {
-        setErreurFormulaire(t("utilisateurs.motDePasseObligatoire"));
+        setErreursFormulaire({ password: t("utilisateurs.motDePasseObligatoire") });
+        return false;
+      }
+      if (password.length < 8) {
+        setErreursFormulaire({ password: t("utilisateurs.motDePasseTropCourt") });
+        return false;
+      }
+      if (/^\d+$/.test(password)) {
+        setErreursFormulaire({ password: t("utilisateurs.motDePasseNumerique") });
         return false;
       }
       if (password !== password_confirm) {
@@ -209,7 +250,15 @@ export default function UtilisateursPage() {
     }
     if (password || password_confirm) {
       if (!password) {
-        setErreurFormulaire(t("utilisateurs.saisirNouveauMotDePasse"));
+        setErreursFormulaire({ password: t("utilisateurs.saisirNouveauMotDePasse") });
+        return false;
+      }
+      if (password.length < 8) {
+        setErreursFormulaire({ password: t("utilisateurs.motDePasseTropCourt") });
+        return false;
+      }
+      if (/^\d+$/.test(password)) {
+        setErreursFormulaire({ password: t("utilisateurs.motDePasseNumerique") });
         return false;
       }
       if (password !== password_confirm) {
@@ -221,11 +270,14 @@ export default function UtilisateursPage() {
   };
 
   const gererEnregistrement = async () => {
+    if (verrouEnregistrement.current) return;
     setErreurFormulaire("");
+    setErreursFormulaire({});
     if (!validerMotsDePasse()) return;
 
+    verrouEnregistrement.current = true;
     setEnCours(true);
-    setErreur("");
+    setErreurAction("");
     try {
       if (utilisateurEnEdition) {
         const donnees = {
@@ -233,12 +285,20 @@ export default function UtilisateursPage() {
           first_name: formulaire.first_name,
           last_name: formulaire.last_name,
           telephone: formulaire.telephone,
-          role: formulaire.role,
         };
+        if (!estCompteConnecte(utilisateurEnEdition)) donnees.role = formulaire.role;
         if (formulaire.password) donnees.password = formulaire.password;
         await modifierUtilisateur(utilisateurEnEdition.id, donnees);
       } else {
-        const { password_confirm, ...payload } = formulaire;
+        const payload = {
+          username: formulaire.username,
+          email: formulaire.email,
+          first_name: formulaire.first_name,
+          last_name: formulaire.last_name,
+          telephone: formulaire.telephone,
+          password: formulaire.password,
+          role: formulaire.role,
+        };
         await creerUtilisateur(payload);
       }
       setDialogueOuvert(false);
@@ -248,20 +308,22 @@ export default function UtilisateursPage() {
       );
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      const premierMessage = donnees ? Object.values(donnees)[0] : null;
-      setErreurFormulaire(
-        Array.isArray(premierMessage)
-          ? premierMessage[0]
-          : premierMessage || t("utilisateurs.enregistrementImpossible")
-      );
+      const champs = erreursParChamp(err);
+      setErreursFormulaire(champs);
+      setErreurFormulaire(champs._global || messageErreurApi(err, t, {
+        repli: t("utilisateurs.enregistrementImpossible"),
+      }));
     } finally {
+      verrouEnregistrement.current = false;
       setEnCours(false);
     }
   };
 
   const gererBasculeActivation = async (utilisateur) => {
-    setErreur("");
+    if (verrouActivation.current) return;
+    verrouActivation.current = true;
+    setActivationEnCours(true);
+    setErreurAction("");
     try {
       await modifierUtilisateur(utilisateur.id, { is_active: !utilisateur.is_active });
       afficherSucces(
@@ -269,9 +331,15 @@ export default function UtilisateursPage() {
           ? t("utilisateurs.compteDesactive", { username: utilisateur.username })
           : t("utilisateurs.compteReactive", { username: utilisateur.username })
       );
+      setDialogueConfirmationActivation({ ouvert: false, utilisateur: null });
       charger();
-    } catch {
-      setErreur(t("utilisateurs.modificationImpossible"));
+    } catch (err) {
+      const message = messageErreurApi(err, t, { repli: t("utilisateurs.modificationImpossible") });
+      setErreurAction(message);
+      afficherErreur(message);
+    } finally {
+      verrouActivation.current = false;
+      setActivationEnCours(false);
     }
   };
 
@@ -281,12 +349,12 @@ export default function UtilisateursPage() {
 
   const confirmerBasculeActivation = async () => {
     const u = dialogueConfirmationActivation.utilisateur;
-    if (!u) return;
-    setDialogueConfirmationActivation({ ouvert: false, utilisateur: null });
+    if (!u || activationEnCours) return;
     await gererBasculeActivation(u);
   };
 
   const ouvrirMenuRole = (evenement, utilisateur) => {
+    if (verrouRole.current || estCompteConnecte(utilisateur)) return;
     setAncrageRole(evenement.currentTarget);
     setUtilisateurRoleCible(utilisateur);
   };
@@ -302,17 +370,24 @@ export default function UtilisateursPage() {
 
   const confirmerChangementRole = async () => {
     const { utilisateur: u, nouveauRole } = confirmationRole || {};
-    if (!u) return;
-    setConfirmationRole(null);
-    setErreur("");
+    if (!u || verrouRole.current || estCompteConnecte(u)) return;
+    verrouRole.current = true;
+    setRoleEnCours(true);
+    setErreurAction("");
     try {
       await modifierUtilisateur(u.id, { role: nouveauRole });
       afficherSucces(
         t("utilisateurs.roleModifie", { username: u.username, role: tRef("roles", nouveauRole, LIBELLES_ROLES) })
       );
+      setConfirmationRole(null);
       charger();
-    } catch {
-      setErreur(t("utilisateurs.modificationRoleImpossible"));
+    } catch (err) {
+      const message = messageErreurApi(err, t, { repli: t("utilisateurs.modificationRoleImpossible") });
+      setErreurAction(message);
+      afficherErreur(message);
+    } finally {
+      verrouRole.current = false;
+      setRoleEnCours(false);
     }
   };
 
@@ -321,22 +396,21 @@ export default function UtilisateursPage() {
 
   const confirmerSuppression = async () => {
     const cible = confirmationSuppression;
-    if (!cible) return;
+    if (!cible || verrouSuppression.current || estCompteConnecte(cible)) return;
+    verrouSuppression.current = true;
     setSuppressionEnCours(true);
-    setErreur("");
+    setErreurAction("");
     try {
       await supprimerUtilisateur(cible.id);
       setConfirmationSuppression(null);
       afficherSucces(t("utilisateurs.compteSupprime", { username: cible.username }));
       charger();
     } catch (err) {
-      const msg =
-        err.response?.data?.detail
-        || (typeof err.response?.data === "string" ? err.response.data : null)
-        || t("utilisateurs.suppressionImpossible");
-      setErreur(msg);
-      setConfirmationSuppression(null);
+      const message = messageErreurApi(err, t, { repli: t("utilisateurs.suppressionImpossible") });
+      setErreurAction(message);
+      afficherErreur(message);
     } finally {
+      verrouSuppression.current = false;
       setSuppressionEnCours(false);
     }
   };
@@ -368,16 +442,24 @@ export default function UtilisateursPage() {
       />
 
       {erreur && (
-        <Alert severity="error" sx={{ mb: 2, flexShrink: 0 }} onClose={() => setErreur("")}>
+        <Alert
+          severity="error"
+          sx={{ mb: 2, flexShrink: 0 }}
+          action={<Button color="inherit" size="small" onClick={() => charger()}>{t("commun.reessayer")}</Button>}
+        >
           {erreur}
+        </Alert>
+      )}
+      {erreurAction && (
+        <Alert severity="error" sx={{ mb: 2, flexShrink: 0 }} onClose={() => setErreurAction("")}>
+          {erreurAction}
         </Alert>
       )}
 
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between", flexShrink: 0 }}
+        sx={{ mb: 2, alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}
       >
         <SearchField
           valeur={recherche}
@@ -430,7 +512,7 @@ export default function UtilisateursPage() {
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
         </Box>
-      ) : (
+      ) : erreur && utilisateurs.length === 0 ? null : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
           <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
             <Table stickyHeader size="small">
@@ -491,11 +573,11 @@ export default function UtilisateursPage() {
                       <Chip
                         label={tRef("roles", u.role, LIBELLES_ROLES)}
                         size="small"
-                        onClick={(e) => ouvrirMenuRole(e, u)}
-                        onDelete={(e) => ouvrirMenuRole(e, u)}
-                        deleteIcon={<KeyboardArrowDownIcon />}
+                        onClick={(e) => !roleEnCours && ouvrirMenuRole(e, u)}
+                        onDelete={(e) => !roleEnCours && ouvrirMenuRole(e, u)}
+                        deleteIcon={estCompteConnecte(u) ? undefined : <KeyboardArrowDownIcon />}
                         variant="outlined"
-                        sx={{ fontWeight: 600, fontSize: 11.5, cursor: "pointer" }}
+                        sx={{ fontWeight: 600, fontSize: 11.5, cursor: estCompteConnecte(u) ? "default" : "pointer" }}
                       />
                     </TableCell>
                     <TableCell align="center">
@@ -535,14 +617,23 @@ export default function UtilisateursPage() {
                     <TableCell align="center">{formaterDate(u.date_joined, locale)}</TableCell>
                     <TableCell align="center">{formaterDateHeure(u.last_login, locale)}</TableCell>
                     <TableCell align="center">
-                      <Stack direction="row" spacing={0.3} justifyContent="center">
+                      <Stack direction="row" spacing={0.3} sx={{ justifyContent: "center" }}>
                         <Tooltip title={t("utilisateurs.voirInformations")}>
-                          <IconButton size="small" color="info" onClick={() => ouvrirVoirInfo(u)}>
+                          <IconButton
+                            size="small"
+                            color="info"
+                            aria-label={`${t("utilisateurs.voirInformations")} — ${u.username}`}
+                            onClick={() => ouvrirVoirInfo(u)}
+                          >
                             <VisibilityOutlinedIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
                         <Tooltip title={t("utilisateurs.modifierCompte")}>
-                          <IconButton size="small" onClick={() => ouvrirModification(u)}>
+                          <IconButton
+                            size="small"
+                            aria-label={`${t("utilisateurs.modifierCompte")} — ${u.username}`}
+                            onClick={() => ouvrirModification(u)}
+                          >
                             <EditOutlinedIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
@@ -551,7 +642,8 @@ export default function UtilisateursPage() {
                             <IconButton
                               size="small"
                               color={u.is_active ? "success" : "error"}
-                              disabled={estCompteConnecte(u)}
+                              aria-label={`${u.is_active ? t("utilisateurs.desactiverCompte") : t("utilisateurs.reactiverCompte")} — ${u.username}`}
+                              disabled={estCompteConnecte(u) || activationEnCours}
                               onClick={() => demanderBasculeActivation(u)}
                             >
                               {u.is_active
@@ -565,7 +657,8 @@ export default function UtilisateursPage() {
                             <IconButton
                               size="small"
                               color="error"
-                              disabled={estCompteConnecte(u)}
+                              aria-label={`${t("commun.supprimer")} — ${u.username}`}
+                              disabled={estCompteConnecte(u) || suppressionEnCours}
                               onClick={() => demanderSuppression(u)}
                             >
                               <DeleteOutlineIcon fontSize="small" />
@@ -576,7 +669,7 @@ export default function UtilisateursPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {utilisateursPaginees.length === 0 && (
+                {utilisateursPaginees.length === 0 && !erreur && (
                   <TableRow>
                     <TableCell colSpan={11} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche
@@ -619,15 +712,15 @@ export default function UtilisateursPage() {
         ))}
       </Menu>
 
-      <Dialog open={dialogueOuvert} onClose={() => setDialogueOuvert(false)} fullWidth maxWidth="xs">
+      <Dialog open={dialogueOuvert} onClose={() => !enCours && setDialogueOuvert(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
-          <Stack direction="row" alignItems="center" spacing={1.5} sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={1.5} sx={{ minWidth: 0, alignItems: "center" }}>
             <PastilleIcone icone={<PeopleIcon sx={{ fontSize: 18 }} />} taille={32} />
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }} noWrap>
               {utilisateurEnEdition ? t("utilisateurs.modifierCompteTitre", { username: utilisateurEnEdition.username }) : t("utilisateurs.nouveauCompte")}
             </Typography>
           </Stack>
-          <IconButton onClick={() => setDialogueOuvert(false)} size="small">
+          <IconButton onClick={() => setDialogueOuvert(false)} aria-label={t("commun.fermer")} size="small" disabled={enCours}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -643,20 +736,29 @@ export default function UtilisateursPage() {
               label={t("utilisateurs.colonnes.nom")}
               fullWidth
               value={formulaire.last_name}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, last_name: e.target.value }))}
+              error={Boolean(erreursFormulaire.last_name)}
+              helperText={erreursFormulaire.last_name}
             />
             <TextField
               label={t("utilisateurs.colonnes.prenom")}
               fullWidth
               value={formulaire.first_name}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, first_name: e.target.value }))}
+              error={Boolean(erreursFormulaire.first_name)}
+              helperText={erreursFormulaire.first_name}
             />
             {!utilisateurEnEdition && (
               <TextField
                 label={t("utilisateurs.colonnes.identifiant")}
                 fullWidth
                 value={formulaire.username}
+                disabled={enCours}
                 onChange={(e) => setFormulaire((f) => ({ ...f, username: e.target.value }))}
+                error={Boolean(erreursFormulaire.username)}
+                helperText={erreursFormulaire.username}
                 required
               />
             )}
@@ -665,13 +767,19 @@ export default function UtilisateursPage() {
               type="email"
               fullWidth
               value={formulaire.email}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, email: e.target.value }))}
+              error={Boolean(erreursFormulaire.email)}
+              helperText={erreursFormulaire.email}
             />
             <TextField
               label={t("utilisateurs.colonnes.telephone")}
               fullWidth
               value={formulaire.telephone}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, telephone: e.target.value }))}
+              error={Boolean(erreursFormulaire.telephone)}
+              helperText={erreursFormulaire.telephone}
               placeholder={t("parametres.telephoneExemple")}
             />
             <TextField
@@ -680,6 +788,9 @@ export default function UtilisateursPage() {
               fullWidth
               value={formulaire.role}
               onChange={(e) => setFormulaire((f) => ({ ...f, role: e.target.value }))}
+              disabled={enCours || estCompteConnecte(utilisateurEnEdition)}
+              error={Boolean(erreursFormulaire.role)}
+              helperText={erreursFormulaire.role || (estCompteConnecte(utilisateurEnEdition) ? t("utilisateurs.propreRoleProtege") : undefined)}
             >
               {Object.keys(LIBELLES_ROLES).map((code) => (
                 <MenuItem key={code} value={code}>{tRef("roles", code, LIBELLES_ROLES)}</MenuItem>
@@ -693,22 +804,31 @@ export default function UtilisateursPage() {
               type={voirMotDePasse ? "text" : "password"}
               fullWidth
               value={formulaire.password}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, password: e.target.value }))}
+              error={Boolean(erreursFormulaire.password)}
+              helperText={erreursFormulaire.password}
               required={!utilisateurEnEdition}
-              InputProps={{
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <IconButton
-                      onClick={() => setVoirMotDePasse((v) => !v)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      edge="end"
-                      size="small"
-                      tabIndex={-1}
-                    >
-                      {voirMotDePasse ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
-                    </IconButton>
-                  </InputAdornment>
-                ),
+              slotProps={{
+                htmlInput: { minLength: 8, autoComplete: "new-password" },
+                input: {
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton
+                        type="button"
+                        onClick={() => setVoirMotDePasse((v) => !v)}
+                        aria-label={voirMotDePasse ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                        aria-pressed={voirMotDePasse}
+                        disabled={enCours}
+                        onMouseDown={(e) => e.preventDefault()}
+                        edge="end"
+                        size="small"
+                      >
+                        {voirMotDePasse ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                },
               }}
             />
 
@@ -717,28 +837,37 @@ export default function UtilisateursPage() {
               type={voirConfirmation ? "text" : "password"}
               fullWidth
               value={formulaire.password_confirm}
+              disabled={enCours}
               onChange={(e) => setFormulaire((f) => ({ ...f, password_confirm: e.target.value }))}
+              error={Boolean(erreursFormulaire.password_confirm)}
+              helperText={erreursFormulaire.password_confirm}
               required={!utilisateurEnEdition}
-              InputProps={{
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <IconButton
-                      onClick={() => setVoirConfirmation((v) => !v)}
-                      onMouseDown={(e) => e.preventDefault()}
-                      edge="end"
-                      size="small"
-                      tabIndex={-1}
-                    >
-                      {voirConfirmation ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
-                    </IconButton>
-                  </InputAdornment>
-                ),
+              slotProps={{
+                htmlInput: { autoComplete: "new-password" },
+                input: {
+                  endAdornment: (
+                    <InputAdornment position="end">
+                      <IconButton
+                        type="button"
+                        onClick={() => setVoirConfirmation((v) => !v)}
+                        aria-label={voirConfirmation ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                        aria-pressed={voirConfirmation}
+                        disabled={enCours}
+                        onMouseDown={(e) => e.preventDefault()}
+                        edge="end"
+                        size="small"
+                      >
+                        {voirConfirmation ? <VisibilityOff fontSize="small" /> : <Visibility fontSize="small" />}
+                      </IconButton>
+                    </InputAdornment>
+                  ),
+                },
               }}
             />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDialogueOuvert(false)}>{t("commun.annuler")}</Button>
+          <Button onClick={() => setDialogueOuvert(false)} disabled={enCours}>{t("commun.annuler")}</Button>
           <Button variant="contained" onClick={gererEnregistrement} disabled={enCours}>
             {enCours ? <CircularProgress size={18} /> : (utilisateurEnEdition ? t("commun.enregistrer") : t("utilisateurs.creer"))}
           </Button>
@@ -753,7 +882,7 @@ export default function UtilisateursPage() {
         maxWidth="xs"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
-          <Stack direction="row" alignItems="center" spacing={1.5}>
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
             <PastilleIcone
               icone={<VisibilityOutlinedIcon sx={{ fontSize: 18 }} />}
               couleur="info.main"
@@ -763,13 +892,13 @@ export default function UtilisateursPage() {
               {t("utilisateurs.informationsTitre")}
             </Typography>
           </Stack>
-          <IconButton onClick={() => setUtilisateurAVoir(null)} size="small">
+          <IconButton onClick={() => setUtilisateurAVoir(null)} aria-label={t("commun.fermer")} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
           {utilisateurAVoir && (
-            <Stack spacing={2} alignItems="center" sx={{ py: 1.5, width: "100%" }}>
+            <Stack spacing={2} sx={{ py: 1.5, width: "100%", alignItems: "center" }}>
               <Box
                 sx={{
                   width: "100%",
@@ -860,7 +989,7 @@ export default function UtilisateursPage() {
 
       <Dialog
         open={dialogueConfirmationActivation.ouvert}
-        onClose={() => setDialogueConfirmationActivation({ ouvert: false, utilisateur: null })}
+        onClose={() => !activationEnCours && setDialogueConfirmationActivation({ ouvert: false, utilisateur: null })}
         maxWidth="xs"
         fullWidth
       >
@@ -903,13 +1032,15 @@ export default function UtilisateursPage() {
           )}
         </DialogContent>
         <DialogActions sx={{ justifyContent: "center", pb: 3, gap: 1 }}>
-          <Button onClick={() => setDialogueConfirmationActivation({ ouvert: false, utilisateur: null })}>
+          <Button onClick={() => setDialogueConfirmationActivation({ ouvert: false, utilisateur: null })} disabled={activationEnCours}>
             {t("commun.annuler")}
           </Button>
           <Button
             variant="contained"
             color={dialogueConfirmationActivation.utilisateur?.is_active ? "error" : "success"}
             onClick={confirmerBasculeActivation}
+            disabled={activationEnCours}
+            startIcon={activationEnCours ? <CircularProgress size={16} color="inherit" /> : undefined}
           >
             {dialogueConfirmationActivation.utilisateur?.is_active ? t("utilisateurs.desactiver") : t("utilisateurs.reactiver")}
           </Button>
@@ -922,6 +1053,7 @@ export default function UtilisateursPage() {
         icone={<PeopleIcon sx={{ fontSize: 24 }} />}
         couleur="warning"
         texteConfirmer={t("utilisateurs.changerRole")}
+        enCours={roleEnCours}
         onConfirmer={confirmerChangementRole}
         onAnnuler={() => setConfirmationRole(null)}
         message={

@@ -115,7 +115,8 @@ class DoublonsApiTests(TestCase):
         # Donnee ancienne stockee en contournant le serializer (minuscules +
         # espaces doubles) : la comparaison normalisee doit malgre tout la
         # trouver.
-        legacy = _creer_organisme("Legacy Corp", "  xy-0099  ")
+        legacy = _creer_organisme("Legacy Corp", "XY-0099")
+        OrganismeClient.objects.filter(pk=legacy.pk).update(nif_stat="  xy-0099  ")
         reponse = self._post("Nouvel Org", "XY-0099")
         self.assertEqual(reponse.status_code, 400)
         self.assertIn(str(legacy.id), str(reponse.data["nif_stat"][0]))
@@ -158,10 +159,12 @@ class ContrainteBaseTests(TestCase):
             _creer_organisme("Org B", "DUP-1")
 
     def test_valeurs_vides_acceptees_par_la_base(self):
-        # Oracle stocke « » en NULL : hors de l'index unique, donc plusieurs
-        # organismes sans NIF sont autorises meme par la contrainte.
-        _creer_organisme("Vide 1", "")
-        _creer_organisme("Vide 2", "")
+        # L'absence est normalisée en NULL par le modèle : l'index unique
+        # accepte plusieurs organismes sans NIF sur SQLite comme sur Oracle.
+        premier = _creer_organisme("Vide 1", "")
+        second = _creer_organisme("Vide 2", "   ")
+        self.assertIsNone(premier.nif_stat)
+        self.assertIsNone(second.nif_stat)
         self.assertEqual(OrganismeClient.objects.count(), 2)
 
     def test_course_entre_utilisateurs_remonte_en_erreur_lisible(self):
@@ -198,7 +201,8 @@ class RechercheOrganismesApiTests(TestCase):
         self.assertEqual(ids, [cible.id])
 
     def test_recherche_par_nif_trouve_aussi_les_valeurs_legacy(self):
-        legacy = _creer_organisme("Legacy", "  lg-42  ")
+        legacy = _creer_organisme("Legacy", "LG-42")
+        OrganismeClient.objects.filter(pk=legacy.pk).update(nif_stat="  lg-42  ")
         reponse = self.client.get("/api/organismes/?nif_stat=LG-42")
         self.assertEqual(reponse.status_code, 200)
         self.assertEqual([o["id"] for o in reponse.json()], [legacy.id])

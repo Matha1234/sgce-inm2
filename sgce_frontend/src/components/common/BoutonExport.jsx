@@ -16,7 +16,7 @@
 import { useState } from "react";
 import { useLangue } from "../../i18n/LangueProvider";
 import {
-  Box, Button, CircularProgress, Divider, ListItemIcon, ListItemText,
+  Button, CircularProgress, Divider, ListItemIcon, ListItemText,
   Menu, MenuItem, Typography,
 } from "@mui/material";
 import DownloadIcon from "@mui/icons-material/Download";

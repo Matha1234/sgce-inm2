@@ -28,6 +28,7 @@ import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import { decrirePlagePrix } from "../utils/prix";
+import { messageErreurApi } from "../utils/erreursApi";
 
 function LigneInfo({ libelle, valeur }) {
   return (
@@ -70,17 +71,6 @@ function indexerParLigneDevis(detail) {
   return index;
 }
 
-/** Extrait le premier message d'erreur d'une réponse DRF (400 / 403). */
-function premierMessageErreur(err, fallback) {
-  const donnees = err.response?.data;
-  if (!donnees) return fallback;
-  if (typeof donnees.detail === "string") return donnees.detail;
-  const premiere = Object.values(donnees)[0];
-  if (Array.isArray(premiere)) return premiere[0];
-  if (typeof premiere === "string") return premiere;
-  return fallback;
-}
-
 export default function DevisDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -97,6 +87,8 @@ export default function DevisDetailPage() {
   const [commande, setCommande] = useState(null);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
+  const [chargementCommande, setChargementCommande] = useState(false);
+  const [erreurCommande, setErreurCommande] = useState("");
   const [confirmationValidation, setConfirmationValidation] = useState(false);
   const [enCours, setEnCours] = useState(false);
 
@@ -120,31 +112,80 @@ export default function DevisDetailPage() {
   const [optionEnEdition, setOptionEnEdition] = useState(null);
   const [enCoursOption, setEnCoursOption] = useState(false);
 
+  const chargerCommande = useCallback(async (commandeId) => {
+    if (!commandeId) {
+      setCommande(null);
+      setErreurCommande("");
+      return;
+    }
+    setChargementCommande(true);
+    setErreurCommande("");
+    try {
+      setCommande(await recupererCommande(commandeId));
+    } catch (err) {
+      setCommande(null);
+      setErreurCommande(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurCommande"),
+      }));
+    } finally {
+      setChargementCommande(false);
+    }
+  }, [t]);
+
   const charger = useCallback(async () => {
     setChargement(true);
     setErreur("");
     try {
       const d = await recupererDevis(id);
       setDevis(d);
-      if (d.commande) {
-        try {
-          const c = await recupererCommande(d.commande);
-          setCommande(c);
-        } catch {
-          setCommande(null);
-        }
-      }
-    } catch {
-      setErreur(t("devisDetail.erreurChargement"));
+      await chargerCommande(d.commande);
+    } catch (err) {
+      setErreur(messageErreurApi(err, t, { repli: t("devisDetail.erreurChargement") }));
       setDevis(null);
+      setCommande(null);
+      setErreurCommande("");
     } finally {
       setChargement(false);
     }
-  }, [id]);
+  }, [chargerCommande, id, t]);
 
   useEffect(() => {
-    charger();
-  }, [charger]);
+    let actif = true;
+    const chargerInitial = async () => {
+      try {
+        const d = await recupererDevis(id);
+        if (!actif) return;
+        setDevis(d);
+        if (d.commande) {
+          setChargementCommande(true);
+          try {
+            const commandeChargee = await recupererCommande(d.commande);
+            if (actif) setCommande(commandeChargee);
+          } catch (err) {
+            if (actif) {
+              setCommande(null);
+              setErreurCommande(messageErreurApi(err, t, {
+                repli: t("devisDetail.erreurCommande"),
+              }));
+            }
+          } finally {
+            if (actif) setChargementCommande(false);
+          }
+        }
+      } catch (err) {
+        if (actif) {
+          setErreur(messageErreurApi(err, t, { repli: t("devisDetail.erreurChargement") }));
+          setDevis(null);
+          setCommande(null);
+          setErreurCommande("");
+        }
+      } finally {
+        if (actif) setChargement(false);
+      }
+    };
+    chargerInitial();
+    return () => { actif = false; };
+  }, [id, t]);
 
   const matieresParLigne = useMemo(
     () => indexerParLigneDevis(devis?.lignes_matiere_detail),
@@ -156,6 +197,7 @@ export default function DevisDetailPage() {
   );
 
   const gererValidation = async () => {
+    if (enCours) return;
     setEnCours(true);
     try {
       await modifierDevis(id, { valide: true });
@@ -166,7 +208,10 @@ export default function DevisDetailPage() {
       // La validation peut échouer sur un champ du devis (RG22 : contrat
       // pluriannuel sans durée ni taux) autant que sur le dossier de
       // fabrication : on affiche le premier message renvoyé par le serveur.
-      afficherErreur(premierMessageErreur(err, t("devisDetail.erreurValidation")));
+      afficherErreur(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurValidation"),
+        inclurePremierChamp: true,
+      }));
     } finally {
       setEnCours(false);
     }
@@ -186,6 +231,7 @@ export default function DevisDetailPage() {
   };
 
   const gererEnregistrementDevis = async () => {
+    if (enCoursDevis) return;
     setEnCoursDevis(true);
     try {
       // `prix_revient` n'est jamais envoyé : pour un devis catalogue il est
@@ -205,7 +251,10 @@ export default function DevisDetailPage() {
       setDialogueDevis(false);
       await charger();
     } catch (err) {
-      afficherErreur(premierMessageErreur(err, t("devisDetail.erreurDevisModifie")));
+      afficherErreur(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurDevisModifie"),
+        inclurePremierChamp: true,
+      }));
     } finally {
       setEnCoursDevis(false);
     }
@@ -218,7 +267,7 @@ export default function DevisDetailPage() {
 
   const enregistrerLigne = async (evenement) => {
     evenement?.preventDefault?.();
-    if (!ligneEnEdition) return;
+    if (!ligneEnEdition || enCoursLigne) return;
     setEnCoursLigne(true);
     try {
       const donnees = { [ligneEnEdition.type === "matiere" ? "quantite_estimee" : "temps_estime"]: valeurEnEdition };
@@ -231,13 +280,17 @@ export default function DevisDetailPage() {
       setLigneEnEdition(null);
       await charger();
     } catch (err) {
-      afficherErreur(premierMessageErreur(err, t("devisDetail.erreurLigne")));
+      afficherErreur(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurLigne"),
+        inclurePremierChamp: true,
+      }));
     } finally {
       setEnCoursLigne(false);
     }
   };
 
   const executerSuppression = async (cible) => {
+    if (enCours) return;
     setEnCours(true);
     try {
       if (cible.type === "matiere") await supprimerLigneMatiereDevis(cible.objet.id);
@@ -249,7 +302,10 @@ export default function DevisDetailPage() {
       setConfirmationSuppression(null);
       await charger();
     } catch (err) {
-      afficherErreur(premierMessageErreur(err, t("devisDetail.erreurSuppression")));
+      afficherErreur(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurSuppression"),
+        inclurePremierChamp: true,
+      }));
     } finally {
       setEnCours(false);
     }
@@ -265,6 +321,7 @@ export default function DevisDetailPage() {
   };
 
   const enregistrerOption = async () => {
+    if (enCoursOption) return;
     setEnCoursOption(true);
     try {
       await modifierOptionDevis(optionEnEdition.id, {
@@ -276,7 +333,10 @@ export default function DevisDetailPage() {
       setOptionEnEdition(null);
       await charger();
     } catch (err) {
-      afficherErreur(premierMessageErreur(err, t("devisDetail.erreurOption")));
+      afficherErreur(messageErreurApi(err, t, {
+        repli: t("devisDetail.erreurOption"),
+        inclurePremierChamp: true,
+      }));
     } finally {
       setEnCoursOption(false);
     }
@@ -296,9 +356,12 @@ export default function DevisDetailPage() {
         <Alert severity="error" sx={{ mb: 2 }}>
           {erreur || t("devisDetail.introuvable")}
         </Alert>
-        <Button startIcon={<ArrowBackIcon />} onClick={() => navigate("/devis")}>
-          {t("devisDetail.retourListe")}
-        </Button>
+        <Stack direction="row" spacing={1}>
+          <Button onClick={charger}>{t("commun.reessayer")}</Button>
+          <Button startIcon={<ArrowBackIcon />} onClick={() => navigate("/devis")}>
+            {t("devisDetail.retourListe")}
+          </Button>
+        </Stack>
       </Box>
     );
   }
@@ -317,7 +380,7 @@ export default function DevisDetailPage() {
 
   return (
     <Box>
-      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+      <Stack direction="row" spacing={1} sx={{ mb: 1, alignItems: "center" }}>
         <Button
           size="small"
           startIcon={<ArrowBackIcon />}
@@ -341,6 +404,25 @@ export default function DevisDetailPage() {
         titreVariant="h6"
       />
 
+      {erreurCommande && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={() => chargerCommande(devis.commande)}>
+              {t("commun.reessayer")}
+            </Button>
+          }
+        >
+          {erreurCommande}
+        </Alert>
+      )}
+      {chargementCommande && !commande && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
+          {t("commun.chargement")}
+        </Typography>
+      )}
+
       {/* Module 3 : signal de lecture seule — le catalogue a été révisé après
           l'établissement du devis. Aucun montant n'est recalculé : le devis
           garde les valeurs qui ont servi au chiffrage (RG39, RG16). */}
@@ -357,7 +439,7 @@ export default function DevisDetailPage() {
         </Alert>
       )}
 
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mb: 2 }} flexWrap="wrap">
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mb: 2, flexWrap: "wrap" }}>
         <Chip
           label={devis.valide ? t("devisDetail.chipValide") : t("devisDetail.chipBrouillon")}
           color={devis.valide ? "success" : "warning"}
@@ -448,6 +530,7 @@ export default function DevisDetailPage() {
             size="small"
             startIcon={<FactCheckIcon />}
             onClick={() => setConfirmationValidation(true)}
+            disabled={enCours}
           >
             {t("devisDetail.validerDevis")}
           </Button>
@@ -595,7 +678,7 @@ export default function DevisDetailPage() {
         <Grid size={{ xs: 12 }}>
           <Card variant="outlined" sx={{ borderRadius: 2 }}>
             <CardContent>
-              <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 0.5 }}>
+              <Stack direction="row" spacing={1} sx={{ mb: 0.5, alignItems: "center" }}>
                 <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                   {t("devisDetail.lignesDevis")}
                 </Typography>
@@ -616,7 +699,7 @@ export default function DevisDetailPage() {
                   return (
                     <Box key={lig.id} sx={{ mt: 2 }}>
                       <Divider sx={{ mb: 1.5 }} />
-                      <Stack direction="row" alignItems="baseline" spacing={1.5} flexWrap="wrap" sx={{ mb: 1 }}>
+                      <Stack direction="row" spacing={1.5} sx={{ mb: 1, alignItems: "baseline", flexWrap: "wrap" }}>
                         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                           {lig.composant_designation || t("devisDetail.ligneNumero", { n: lig.id })}
                         </Typography>
@@ -668,7 +751,7 @@ export default function DevisDetailPage() {
                                     <TableCell align="right">{formaterMontant(m.cout_estime)}</TableCell>
                                     {modifiable && (
                                       <TableCell align="right">
-                                        <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+                                        <Stack direction="row" spacing={0.25} sx={{ justifyContent: "flex-end" }}>
                                           <IconButton
                                             size="small"
                                             aria-label={t("devisDetail.modifierLigne")}
@@ -726,7 +809,7 @@ export default function DevisDetailPage() {
                                     <TableCell align="right">{formaterMontant(op.cout_estime)}</TableCell>
                                     {modifiable && (
                                       <TableCell align="right">
-                                        <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+                                        <Stack direction="row" spacing={0.25} sx={{ justifyContent: "flex-end" }}>
                                           <IconButton
                                             size="small"
                                             aria-label={t("devisDetail.modifierLigne")}
@@ -796,7 +879,7 @@ export default function DevisDetailPage() {
                         <TableCell align="right">{formaterMontant(opt.surcout_total)}</TableCell>
                         {modifiable && (
                           <TableCell align="right">
-                            <Stack direction="row" spacing={0.25} justifyContent="flex-end">
+                            <Stack direction="row" spacing={0.25} sx={{ justifyContent: "flex-end" }}>
                               <IconButton
                                 size="small"
                                 aria-label={t("devisDetail.modifierOption")}
@@ -824,10 +907,10 @@ export default function DevisDetailPage() {
         )}
       </Grid>
 
-      <Dialog open={dialogueDevis} onClose={() => setDialogueDevis(false)} fullWidth maxWidth="xs">
+      <Dialog open={dialogueDevis} onClose={() => !enCoursDevis && setDialogueDevis(false)} fullWidth maxWidth="xs">
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("devisDetail.dialogDevisTitre")}
-          <IconButton onClick={() => setDialogueDevis(false)} size="small">
+          <IconButton onClick={() => setDialogueDevis(false)} size="small" disabled={enCoursDevis}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -840,7 +923,7 @@ export default function DevisDetailPage() {
                 value={formulaireDevis.prix_vente}
                 onChange={(e) => setFormulaireDevis((f) => ({ ...f, prix_vente: e.target.value }))}
                 fullWidth
-                inputProps={{ min: 0, step: "0.01" }}
+                slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
                 helperText={
                   decrirePlagePrix({
                     t,
@@ -859,7 +942,7 @@ export default function DevisDetailPage() {
                 value={formulaireDevis.duree_production}
                 onChange={(e) => setFormulaireDevis((f) => ({ ...f, duree_production: e.target.value }))}
                 fullWidth
-                inputProps={{ min: 1, step: "1" }}
+                slotProps={{ htmlInput: { min: 1, step: "1" } }}
                 helperText={t("devisDetail.aideDureeProduction")}
               />
               <FormControlLabel
@@ -881,7 +964,7 @@ export default function DevisDetailPage() {
                       setFormulaireDevis((f) => ({ ...f, duree_contrat_annees: e.target.value }))
                     }
                     fullWidth
-                    inputProps={{ min: 1, max: 5, step: "1" }}
+                    slotProps={{ htmlInput: { min: 1, max: 5, step: "1" } }}
                     helperText={t("devisDetail.aideDureeContrat")}
                   />
                   <TextField
@@ -892,7 +975,7 @@ export default function DevisDetailPage() {
                       setFormulaireDevis((f) => ({ ...f, taux_inflation_projete: e.target.value }))
                     }
                     fullWidth
-                    inputProps={{ min: 0, step: "0.01" }}
+                    slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
                     helperText={t("devisDetail.aideTauxInflation")}
                   />
                 </>
@@ -918,7 +1001,7 @@ export default function DevisDetailPage() {
 
       <Dialog
         open={Boolean(ligneEnEdition)}
-        onClose={() => setLigneEnEdition(null)}
+        onClose={() => !enCoursLigne && setLigneEnEdition(null)}
         fullWidth
         maxWidth="xs"
       >
@@ -930,7 +1013,7 @@ export default function DevisDetailPage() {
             : t("devisDetail.dialogOperationTitre", {
                 poste: ligneEnEdition?.objet.poste_nom || "",
               })}
-          <IconButton onClick={() => setLigneEnEdition(null)} size="small">
+          <IconButton onClick={() => setLigneEnEdition(null)} size="small" disabled={enCoursLigne}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -947,7 +1030,7 @@ export default function DevisDetailPage() {
               value={valeurEnEdition}
               onChange={(e) => setValeurEnEdition(e.target.value)}
               fullWidth
-              inputProps={{ min: 0, step: "0.001" }}
+              slotProps={{ htmlInput: { min: 0, step: "0.001" } }}
               helperText={t("devisDetail.aideRecalcul")}
             />
           </DialogContent>
@@ -970,13 +1053,13 @@ export default function DevisDetailPage() {
 
       <Dialog
         open={Boolean(optionEnEdition)}
-        onClose={() => setOptionEnEdition(null)}
+        onClose={() => !enCoursOption && setOptionEnEdition(null)}
         fullWidth
         maxWidth="xs"
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("devisDetail.dialogOptionTitre")}
-          <IconButton onClick={() => setOptionEnEdition(null)} size="small">
+          <IconButton onClick={() => setOptionEnEdition(null)} size="small" disabled={enCoursOption}>
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -996,7 +1079,7 @@ export default function DevisDetailPage() {
                 value={optionEnEdition.surcout_matiere}
                 onChange={(e) => setOptionEnEdition((o) => ({ ...o, surcout_matiere: e.target.value }))}
                 fullWidth
-                inputProps={{ min: 0, step: "0.01" }}
+                slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
               />
               <TextField
                 type="number"
@@ -1004,7 +1087,7 @@ export default function DevisDetailPage() {
                 value={optionEnEdition.surcout_operation}
                 onChange={(e) => setOptionEnEdition((o) => ({ ...o, surcout_operation: e.target.value }))}
                 fullWidth
-                inputProps={{ min: 0, step: "0.01" }}
+                slotProps={{ htmlInput: { min: 0, step: "0.01" } }}
               />
             </Stack>
           )}

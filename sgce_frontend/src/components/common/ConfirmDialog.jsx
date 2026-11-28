@@ -1,4 +1,4 @@
-import { Button, CircularProgress, Dialog, DialogActions, DialogContent, Typography } from "@mui/material";
+import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, Typography } from "@mui/material";
 import { PastilleIcone } from "./PageHeader";
 import { useLangue } from "../../i18n/LangueProvider";
 
@@ -15,6 +15,7 @@ import { useLangue } from "../../i18n/LangueProvider";
  * - couleur? : "primary" | "error" | "success" | "warning" (défaut "primary")
  * - texteConfirmer? / texteAnnuler? : libellés des boutons
  * - enCours? : désactive les boutons pendant l'exécution
+ * - erreur? : refus métier affiché sans fermer la confirmation
  * - onConfirmer() / onAnnuler() : rappels d'action
  */
 export default function ConfirmDialog({
@@ -26,6 +27,7 @@ export default function ConfirmDialog({
   texteConfirmer,
   texteAnnuler,
   enCours = false,
+  erreur = "",
   onConfirmer,
   onAnnuler,
 }) {
@@ -41,6 +43,11 @@ export default function ConfirmDialog({
           <Typography variant="body2" color="text.secondary">
             {message}
           </Typography>
+        )}
+        {erreur && (
+          <Alert severity="error" sx={{ mt: 2, textAlign: "left" }}>
+            {erreur}
+          </Alert>
         )}
       </DialogContent>
       <DialogActions sx={{ justifyContent: "center", pb: 3, gap: 1 }}>

@@ -21,7 +21,7 @@ par adresse IP. Nginx relayant l'API, l'en-tete X-Forwarded-For est pose
 exploite cet en-tete plutot que l'IP du conteneur proxy.
 """
 
-from rest_framework.throttling import AnonRateThrottle
+from rest_framework.throttling import AnonRateThrottle, SimpleRateThrottle
 
 
 class SeuilPublicParIp(AnonRateThrottle):
@@ -41,6 +41,35 @@ class ThrottleConnexion(SeuilPublicParIp):
     """Seuil de tentatives de connexion par adresse IP."""
 
     scope = "connexion"
+
+
+class ThrottleConnexionCompte(SimpleRateThrottle):
+    """
+    Plafond de tentatives de connexion par identifiant, en complement du
+    plafond par adresse IP.
+
+    Le seuil par IP seul est contournable par un attaquant qui repartit ses
+    essais sur plusieurs adresses (botnet, proxys), et il penalise un poste
+    partage ou plusieurs agents se connectent legitimement. Ce compteur
+    s'appuie sur l'identifiant soumis (normalise en minuscules) : il borne la
+    devinette d'un compte precis, quelle que soit l'origine. Un identifiant
+    vide n'est pas compte (la validation du serializer repond deja 400).
+    """
+
+    scope = "connexion_compte"
+
+    # Comme SeuilPublicParIp : la valeur vient de REST_FRAMEWORK (donc du .env)
+    # et reste surchargeable par patch.object dans les tests.
+    rate = None
+
+    def get_cache_key(self, request, view):
+        identifiant = (request.data.get("username") or "").strip().lower()
+        if not identifiant:
+            return None
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": identifiant,
+        }
 
 
 class ThrottleReinitialisation(SeuilPublicParIp):

@@ -13,6 +13,7 @@ import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateHeure, formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
 import BoutonExport from "../components/common/BoutonExport";
+import { messageErreurApi } from "../utils/erreursApi";
 
 function formaterMontant(v, locale) {
   if (v == null || v === "") return VALEUR_VIDE;
@@ -63,8 +64,8 @@ export default function EstimationDetailPage() {
     try {
       const data = await recupererEstimation(id);
       setEstimation(data);
-    } catch {
-      setErreur(t("estimationDetail.erreurChargement"));
+    } catch (err) {
+      setErreur(messageErreurApi(err, t, { repli: t("estimationDetail.erreurChargement") }));
       setEstimation(null);
     } finally {
       setChargement(false);
@@ -72,8 +73,22 @@ export default function EstimationDetailPage() {
   }, [id, t]);
 
   useEffect(() => {
-    charger();
-  }, [charger]);
+    let actif = true;
+    recupererEstimation(id)
+      .then((data) => {
+        if (actif) setEstimation(data);
+      })
+      .catch((err) => {
+        if (actif) {
+          setErreur(messageErreurApi(err, t, { repli: t("estimationDetail.erreurChargement") }));
+          setEstimation(null);
+        }
+      })
+      .finally(() => {
+        if (actif) setChargement(false);
+      });
+    return () => { actif = false; };
+  }, [id, t]);
 
   if (chargement) {
     return (
@@ -89,9 +104,14 @@ export default function EstimationDetailPage() {
         <Alert severity="error" sx={{ mb: 2 }}>
           {erreur || t("estimationDetail.introuvable")}
         </Alert>
-        <Button startIcon={<ArrowBackIcon />} onClick={() => navigate("/estimations")}>
-          {t("estimationDetail.retourListe")}
-        </Button>
+        <Stack direction="row" spacing={1}>
+          <Button onClick={charger}>
+            {t("commun.reessayer")}
+          </Button>
+          <Button startIcon={<ArrowBackIcon />} onClick={() => navigate("/estimations")}>
+            {t("estimationDetail.retourListe")}
+          </Button>
+        </Stack>
       </Box>
     );
   }
@@ -125,7 +145,7 @@ export default function EstimationDetailPage() {
         titreVariant="h6"
       />
 
-      <Stack direction="row" spacing={1} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
+      <Stack direction="row" spacing={1} sx={{ mb: 2, flexWrap: "wrap" }} useFlexGap>
         <Chip
           size="small"
           label={tRef("methodesEstimation", estimation.methode, LIBELLES_METHODE) || estimation.version_modele}

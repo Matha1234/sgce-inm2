@@ -6,6 +6,7 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { recupererProfil } from "../api/authApi";
 import { logout, setUtilisateur } from "../store/authSlice";
 import { useLangue } from "../i18n/LangueProvider";
+import { aLeRole } from "../utils/permissions";
 
 /**
  * Protege une route : redirige vers /login si non authentifie.
@@ -90,7 +91,7 @@ export default function ProtectedRoute({ rolesAutorises }) {
     return <AttenteProfil />;
   }
 
-  if (rolesAutorises && utilisateur.role !== "ADMIN" && !rolesAutorises.includes(utilisateur.role)) {
+  if (rolesAutorises && !aLeRole(utilisateur, rolesAutorises)) {
     return <Navigate to="/acces-refuse" replace />;
   }
 

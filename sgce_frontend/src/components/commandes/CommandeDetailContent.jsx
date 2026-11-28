@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions,
   DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem,
@@ -25,10 +25,6 @@ import ConfirmDialog from "../common/ConfirmDialog";
 import BoutonExport from "../common/BoutonExport";
 import { useNotifier } from "../common/Notifier";
 import {
-  exporterPDF, exporterWord, metaEdition,
-  colonne, colonnePerso,
-} from "../../utils/exportateur";
-import {
   COULEURS_STATUT_COMMANDE, LIBELLES_NATURE_COMMANDE, LIBELLES_STATUT_COMMANDE,
 } from "../../constants/roles";
 import { useLangue } from "../../i18n/LangueProvider";
@@ -36,24 +32,8 @@ import {
   formaterDate, formaterDateHeure, formaterDateLongue, formaterNombre,
 } from "../../i18n/formatters";
 import { decrirePlagePrix } from "../../utils/prix";
-
-/**
- * Extrait le premier message d'erreur d'une réponse DRF (400 / 403).
- *
- * Module 4 (décisions Q2/Q3) : la validation d'un devis peut désormais être
- * refusée par le contrôle RG36, dont le message est rédigé par le serveur
- * (chiffrage exact de la bande). L'affichage du JSON brut de la réponse
- * rendait ce refus illisible : même traitement que la création du devis.
- */
-function premierMessageErreur(err, fallback) {
-  const donnees = err?.response?.data;
-  if (!donnees) return fallback;
-  if (typeof donnees.detail === "string") return donnees.detail;
-  const premiere = Array.isArray(donnees.detail) ? donnees.detail[0] : Object.values(donnees)[0];
-  if (Array.isArray(premiere)) return premiere[0];
-  if (typeof premiere === "string") return premiere;
-  return fallback;
-}
+import { erreursParChamp, messageErreurApi } from "../../utils/erreursApi";
+import { peutGererCommercial, STATUTS_ANNULABLES } from "../../utils/permissions";
 
 function LigneInfo({ libelle, valeur }) {
   return (
@@ -91,7 +71,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   const { t, tRef, locale } = useLangue();
   const { afficherSucces } = useNotifier();
   const { utilisateur } = useSelector((state) => state.auth);
-  const peutGererDevis = utilisateur?.role === "ADMIN" || utilisateur?.role === "AGENT_SDO";
+  const peutGererDevis = peutGererCommercial(utilisateur);
 
   const [commande, setCommande] = useState(null);
   const [chargement, setChargement] = useState(true);
@@ -110,7 +90,10 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   const [dialogueEdition, setDialogueEdition] = useState(false);
   const [formulaireEdition, setFormulaireEdition] = useState(null);
   const [organismes, setOrganismes] = useState([]);
+  const [chargementOrganismes, setChargementOrganismes] = useState(false);
+  const [erreurOrganismes, setErreurOrganismes] = useState("");
   const [enCoursEdition, setEnCoursEdition] = useState(false);
+  const [erreursChamps, setErreursChamps] = useState({});
 
   const [prixRevient, setPrixRevient] = useState("");
   const [prixVente, setPrixVente] = useState("");
@@ -123,6 +106,8 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   // configurée. La sélection déclenche le calcul déterministe du prix de
   // revient côté serveur.
   const [produitsCatalogue, setProduitsCatalogue] = useState([]);
+  const [chargementProduits, setChargementProduits] = useState(false);
+  const [erreurProduits, setErreurProduits] = useState("");
   const [produitCatalogueId, setProduitCatalogueId] = useState("");
   const [estimationCatalogue, setEstimationCatalogue] = useState(null);
   // RG30 : remarque technique par composant (optionnelle), envoyée à la création du devis.
@@ -134,29 +119,99 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     libelle: "", description: "", surcout_matiere: "", surcout_operation: "",
   });
   const [optionEnCours, setOptionEnCours] = useState(false);
+  // Module 13 : le retrait d'une option est définitif — confirmation explicite
+  // et verrou pendant l'appel (aucun double clic possible).
+  const [optionASupprimer, setOptionASupprimer] = useState(null);
+
+  // Générations et verrous immédiats : une réponse ancienne ne doit jamais
+  // écraser un nouvel affichage, et un double clic ne doit pas lancer deux POST.
+  const requeteCommandeRef = useRef(0);
+  const requeteProduitsRef = useRef(0);
+  const requeteOrganismesRef = useRef(0);
+  const requeteEstimationRef = useRef(0);
+  const mutationRef = useRef(false);
+  const editionRef = useRef(false);
+  const optionRef = useRef(false);
+
+  const definirErreur = (err, repli) => {
+    setErreursChamps(erreursParChamp(err, t));
+    setErreur(messageErreurApi(err, t, { repli, inclurePremierChamp: true }));
+  };
 
   const charger = () => {
+    const generation = ++requeteCommandeRef.current;
     setChargement(true);
+    setErreur("");
+    setErreursChamps({});
     recupererCommande(commandeId)
-      .then(setCommande)
-      .catch(() => setErreur(t("commandeDetail.erreurChargement")))
-      .finally(() => setChargement(false));
+      .then((donnees) => {
+        if (generation === requeteCommandeRef.current) setCommande(donnees);
+      })
+      .catch((err) => {
+        if (generation === requeteCommandeRef.current) {
+          definirErreur(err, t("commandeDetail.erreurChargement"));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteCommandeRef.current) setChargement(false);
+      });
+  };
+
+  const chargerProduits = () => {
+    const generation = ++requeteProduitsRef.current;
+    setChargementProduits(true);
+    setErreurProduits("");
+    listerProduits()
+      .then((donnees) => {
+        if (generation !== requeteProduitsRef.current) return;
+        const liste = Array.isArray(donnees) ? donnees : donnees.results || [];
+        setProduitsCatalogue(liste.filter((p) => p.actif));
+      })
+      .catch((err) => {
+        if (generation === requeteProduitsRef.current) {
+          setErreurProduits(messageErreurApi(err, t, { repli: t("catalogue.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteProduitsRef.current) setChargementProduits(false);
+      });
+  };
+
+  const chargerOrganismes = () => {
+    const generation = ++requeteOrganismesRef.current;
+    setChargementOrganismes(true);
+    setErreurOrganismes("");
+    listerOrganismes()
+      .then((donnees) => {
+        if (generation === requeteOrganismesRef.current) {
+          setOrganismes(Array.isArray(donnees) ? donnees : donnees.results || []);
+        }
+      })
+      .catch((err) => {
+        if (generation === requeteOrganismesRef.current) {
+          setErreurOrganismes(messageErreurApi(err, t, { repli: t("organismes.chargementErreur") }));
+        }
+      })
+      .finally(() => {
+        if (generation === requeteOrganismesRef.current) setChargementOrganismes(false);
+      });
   };
 
   useEffect(() => {
     charger();
-    listerProduits()
-      .then((donnees) => {
-        const liste = Array.isArray(donnees) ? donnees : donnees.results || [];
-        setProduitsCatalogue(liste.filter((p) => p.actif));
-      })
-      .catch(() => {
-        // silencieux : le catalogue est optionnel pour un devis hors catalogue
-      });
+    chargerProduits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commandeId]);
 
+  useEffect(() => () => {
+    requeteCommandeRef.current += 1;
+    requeteProduitsRef.current += 1;
+    requeteOrganismesRef.current += 1;
+    requeteEstimationRef.current += 1;
+  }, []);
+
   const gererChoixProduitCatalogue = async (id) => {
+    const generation = ++requeteEstimationRef.current;
     setProduitCatalogueId(id);
     setRemarquesLignes({});
     if (!id) {
@@ -168,24 +223,29 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       // RG27 : calcul déterministe composant par composant à partir de la
       // nomenclature du produit, pour la quantité de la commande.
       const donnees = await estimerPrixRevientCatalogue(id, commande.quantite);
+      if (generation !== requeteEstimationRef.current) return;
       setEstimationCatalogue({ enCours: false, donnees, erreur: null });
       setPrixRevient(String(donnees.prix_revient_catalogue));
-    } catch {
+    } catch (err) {
+      if (generation !== requeteEstimationRef.current) return;
       setEstimationCatalogue({
         enCours: false,
         donnees: null,
-        erreur: t("commandeDetail.erreurCalculPrix"),
+        erreur: messageErreurApi(err, t, { repli: t("commandeDetail.erreurCalculPrix") }),
       });
     }
   };
 
   const gererCreationDevis = async (evenement) => {
     evenement.preventDefault();
+    if (mutationRef.current) return;
     setErreur("");
+    setErreursChamps({});
     if (!produitCatalogueId && !prixRevient) {
       setErreur(t("commandeDetail.erreurChoixObligatoire"));
       return;
     }
+    mutationRef.current = true;
     setEnCours(true);
     try {
       // RG30 : les remarques renseignées composant par composant seront
@@ -208,18 +268,19 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       afficherSucces(t("commandeDetail.devisCree"));
       charger();
     } catch (err) {
-      // Le backend est la source de vérité (bornes de marge RG36, prix de
-      // revient RG27...) : on affiche le premier message d'erreur renvoyé,
-      // et jamais le JSON brut de la réponse.
-      setErreur(premierMessageErreur(err, t("commandeDetail.erreurCreationDevis")));
+      // Le backend reste la source de vérité (bornes RG36, prix RG27…).
+      definirErreur(err, t("commandeDetail.erreurCreationDevis"));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
 
   const gererValidationDevis = async () => {
-    setConfirmationValidationDevis(false);
+    if (mutationRef.current) return;
+    mutationRef.current = true;
     setErreur("");
+    setErreursChamps({});
     setEnCours(true);
     try {
       await modifierDevis(commande.devis.id, { valide: true });
@@ -228,12 +289,13 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       // affecté par équilibrage de charge, étapes et réservations de
       // matières créées) — plus besoin d'une action manuelle séparée.
       afficherSucces(t("commandeDetail.devisValideAuto"));
+      setConfirmationValidationDevis(false);
       charger();
     } catch (err) {
-      // RG36 (décision Q2) : un devis hors bande est refusé à la validation.
-      // Le motif chiffré vient du serveur : il doit être lisible tel quel.
-      setErreur(premierMessageErreur(err, t("commandeDetail.erreurValidationDevis")));
+      // RG36 : le motif chiffré du serveur reste lisible dans la confirmation.
+      definirErreur(err, t("commandeDetail.erreurValidationDevis"));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -257,18 +319,21 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     : null;
 
   const gererCreationDossier = async () => {
-    setConfirmationCreationDossier(false);
+    if (mutationRef.current) return;
+    mutationRef.current = true;
     setErreur("");
+    setErreursChamps({});
     setEnCours(true);
     try {
       const dossier = await creerDossier({ commande: commande.id });
       afficherSucces(t("commandeDetail.dossierCree", { numero: dossier.numero_dossier }));
       onDossierCreated?.();
+      setConfirmationCreationDossier(false);
       navigate(`/dossiers/${dossier.id}`);
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurCreationDossier"));
+      definirErreur(err, t("commandeDetail.erreurCreationDossier"));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -278,27 +343,24 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   // un point d'entrée dédié qui libère aussi les quantités réservées.
   const peutAnnuler = peutGererDevis
     && commande
-    && commande.statut !== "ANNULEE"
-    && commande.statut !== "LIVREE";
+    && STATUTS_ANNULABLES.includes(commande.statut);
 
   const gererAnnulation = async () => {
-    setConfirmationAnnulation(false);
+    if (mutationRef.current) return;
+    mutationRef.current = true;
     setErreur("");
+    setErreursChamps({});
     setEnCours(true);
     try {
       await annulerCommande(commande.id);
       afficherSucces(t("commandeDetail.commandeAnnulee", { numero: commande.numero }));
       onCommandeAnnulee?.();
+      setConfirmationAnnulation(false);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      const refus = donnees?.statut;
-      setErreur(
-        refus
-          ? (Array.isArray(refus) ? refus[0] : refus)
-          : t("commandeDetail.erreurAnnulation")
-      );
+      definirErreur(err, t("commandeDetail.erreurAnnulation"));
     } finally {
+      mutationRef.current = false;
       setEnCours(false);
     }
   };
@@ -324,18 +386,17 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       date_livraison_souhaitee: commande.date_livraison_souhaitee || "",
     });
     setDialogueEdition(true);
-    // Annuaire charge a l'ouverture seulement : la consultation d'une commande
-    // n'a pas besoin de la liste complete des clients.
-    if (organismes.length === 0) {
-      listerOrganismes()
-        .then((d) => setOrganismes(Array.isArray(d) ? d : d.results || []))
-        .catch(() => setOrganismes([]));
-    }
+    // Annuaire chargé à l'ouverture seulement : la consultation d'une commande
+    // n'a pas besoin de la liste complète des clients.
+    if (organismes.length === 0 && !chargementOrganismes) chargerOrganismes();
   };
 
   const gererEnregistrementCommande = async (evenement) => {
     evenement.preventDefault();
+    if (editionRef.current) return;
+    editionRef.current = true;
     setErreur("");
+    setErreursChamps({});
     setEnCoursEdition(true);
     try {
       await modifierCommande(commande.id, {
@@ -351,16 +412,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       setDialogueEdition(false);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      const premier = donnees ? Object.values(donnees)[0] : null;
-      setErreur(
-        Array.isArray(premier)
-          ? premier[0]
-          : typeof premier === "string"
-            ? premier
-            : t("commandeDetail.erreurModification")
-      );
+      definirErreur(err, t("commandeDetail.erreurModification"));
     } finally {
+      editionRef.current = false;
       setEnCoursEdition(false);
     }
   };
@@ -369,9 +423,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   // (uniquement possible tant qu'il n'est pas validé — RG16).
   const gererAjoutOption = async (evenement) => {
     evenement.preventDefault();
-    if (!nouvelleOption.libelle.trim()) return;
+    if (optionRef.current || !nouvelleOption.libelle.trim()) return;
+    optionRef.current = true;
     setOptionEnCours(true);
     setErreur("");
+    setErreursChamps({});
     try {
       await creerOptionDevis({
         devis: commande.devis.id,
@@ -385,22 +441,29 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
       setAfficherFormOption(false);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurAjoutOption"));
+      definirErreur(err, t("commandeDetail.erreurAjoutOption"));
     } finally {
+      optionRef.current = false;
       setOptionEnCours(false);
     }
   };
 
-  const gererSuppressionOption = async (optionId) => {
+  const gererSuppressionOption = async () => {
+    if (!optionASupprimer || optionRef.current) return;
+    optionRef.current = true;
     setErreur("");
+    setErreursChamps({});
+    setOptionEnCours(true);
     try {
-      await supprimerOptionDevis(optionId);
+      await supprimerOptionDevis(optionASupprimer.id);
       afficherSucces(t("commandeDetail.optionRetiree"));
+      setOptionASupprimer(null);
       charger();
     } catch (err) {
-      const donnees = err.response?.data;
-      setErreur(donnees ? JSON.stringify(donnees) : t("commandeDetail.erreurRetraitOption"));
+      definirErreur(err, t("commandeDetail.erreurRetraitOption"));
+    } finally {
+      optionRef.current = false;
+      setOptionEnCours(false);
     }
   };
 
@@ -413,7 +476,14 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   }
 
   if (!commande) {
-    return <Alert severity="error">{erreur || t("commandeDetail.commandeIntrouvable")}</Alert>;
+    return (
+      <Alert
+        severity="error"
+        action={<Button color="inherit" size="small" onClick={charger}>{t("commun.reessayer")}</Button>}
+      >
+        {erreur || t("commandeDetail.commandeIntrouvable")}
+      </Alert>
+    );
   }
 
   const devis = commande.devis;
@@ -466,7 +536,10 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
             <LigneInfo libelle={t("commandeDetail.typeDocument")} valeur={commande.type_document} />
             <LigneInfo libelle={t("commandes.colonnes.quantite")} valeur={formaterNombre(commande.quantite, locale)} />
             <LigneInfo libelle={t("commandeDetail.atelierPrevisionnel")} valeur={commande.atelier} />
-            <LigneInfo libelle={t("commandes.colonnes.delai")} valeur={commande.delai_contractuel} />
+            <LigneInfo
+              libelle={t("commandes.colonnes.delai")}
+              valeur={commande.delai_contractuel ? formaterDate(commande.delai_contractuel, locale) : "—"}
+            />
             <LigneInfo
               libelle={t("commandeDetail.dateLivraisonSouhaitee")}
               valeur={commande.date_livraison_souhaitee ? formaterDate(commande.date_livraison_souhaitee, locale) : "—"}
@@ -477,7 +550,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
             />
           </Box>
 
-          {devis?.valide && (
+          {devis?.valide && peutGererDevis && (
             <Box sx={{ mt: 2.5 }}>
               {commande.a_un_dossier ? (
                 <Button
@@ -489,7 +562,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                 </Button>
               ) : commande.statut === "VALIDEE" ? (
                 <Box>
-                  <Button variant="contained" fullWidth onClick={() => setConfirmationCreationDossier(true)} disabled={enCours}>
+                  <Button
+                    variant="contained"
+                    fullWidth
+                    onClick={() => { setErreur(""); setConfirmationCreationDossier(true); }}
+                    disabled={enCours}
+                  >
                     {t("commandeDetail.creerDossier")}
                   </Button>
                   <Typography
@@ -546,7 +624,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                 color="error"
                 fullWidth
                 startIcon={<CancelOutlinedIcon />}
-                onClick={() => setConfirmationAnnulation(true)}
+                onClick={() => { setErreur(""); setConfirmationAnnulation(true); }}
                 disabled={enCours}
                 sx={{ textTransform: "none" }}
               >
@@ -577,6 +655,21 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
 
             {!devis && peutGererDevis && (
               <Box component="form" onSubmit={gererCreationDevis}>
+                {chargementProduits && (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, my: 1 }}>
+                    <CircularProgress size={16} />
+                    <Typography variant="body2" color="text.secondary">{t("catalogue.chargement")}</Typography>
+                  </Box>
+                )}
+                {erreurProduits && (
+                  <Alert
+                    severity="warning"
+                    sx={{ my: 1 }}
+                    action={<Button color="inherit" size="small" onClick={chargerProduits}>{t("commun.reessayer")}</Button>}
+                  >
+                    {erreurProduits}
+                  </Alert>
+                )}
                 {produitsCatalogue.length > 0 && (
                   <>
                     <TextField
@@ -640,7 +733,17 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       </>
                     )}
                     {estimationCatalogue?.erreur && (
-                      <Alert severity="warning" sx={{ my: 1 }}>{estimationCatalogue.erreur}</Alert>
+                      <Alert
+                        severity="warning"
+                        sx={{ my: 1 }}
+                        action={
+                          <Button color="inherit" size="small" onClick={() => gererChoixProduitCatalogue(produitCatalogueId)}>
+                            {t("commun.reessayer")}
+                          </Button>
+                        }
+                      >
+                        {estimationCatalogue.erreur}
+                      </Alert>
                     )}
                   </>
                 )}
@@ -655,11 +758,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     disabled={Boolean(produitCatalogueId)}
                     fullWidth
                     margin="dense"
+                    error={Boolean(erreursChamps.prix_revient)}
                     helperText={
-                      produitCatalogueId
-                        ? t("commandeDetail.helperPrixRevientAuto")
-                        : undefined
+                      erreursChamps.prix_revient
+                      || (produitCatalogueId ? t("commandeDetail.helperPrixRevientAuto") : undefined)
                     }
+                    slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
                   />
                   <TextField
                     label={t("commandeDetail.labelPrixVente")}
@@ -669,7 +773,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     required
                     fullWidth
                     margin="dense"
-                    helperText={plagePrixCreation || undefined}
+                    error={Boolean(erreursChamps.prix_vente)}
+                    helperText={erreursChamps.prix_vente || plagePrixCreation || undefined}
+                    slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
                   />
                 </Stack>
                 <TextField
@@ -715,7 +821,13 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   </>
                 )}
 
-                <Button type="submit" variant="contained" sx={{ mt: 2 }} disabled={enCours}>
+                <Button
+                  type="submit"
+                  variant="contained"
+                  sx={{ mt: 2 }}
+                  disabled={enCours || Boolean(estimationCatalogue?.enCours)}
+                  startIcon={enCours ? <CircularProgress size={16} color="inherit" /> : undefined}
+                >
                   {enCours ? t("commandeDetail.creationEnCours") : t("commandeDetail.creerDevis")}
                 </Button>
               </Box>
@@ -830,6 +942,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     ))}
                     <BoutonExport
                       surPdf={async () => {
+                        const { exporterPDF, metaEdition, colonne, colonnePerso } = await import("../../utils/exportateur");
                         const c = commande;
                         const cols = [
                           colonnePerso(t("commandeDetail.colComposant"), (l) => `${l.composant_ordre} — ${l.composant_designation}`),
@@ -846,7 +959,16 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           { libelle: t("commandeDetail.metaDate"), valeur: formaterDateLongue(c.date_commande, locale) },
                           { libelle: t("commandes.colonnes.quantite"), valeur: formaterNombre(c.quantite, locale) },
                           { libelle: t("commandeDetail.metaAtelier"), valeur: c.atelier },
-                          { libelle: t("commandeDetail.metaDelai"), valeur: c.delai_contractuel || "—" },
+                          {
+                            libelle: t("commandeDetail.metaDelai"),
+                            valeur: c.delai_contractuel ? formaterDate(c.delai_contractuel, locale) : "—",
+                          },
+                          {
+                            libelle: t("commandes.form.livraisonSouhaitee"),
+                            valeur: c.date_livraison_souhaitee
+                              ? formaterDate(c.date_livraison_souhaitee, locale)
+                              : "—",
+                          },
                           ...metaEdition(devis.lignes_devis.length, t("commandeDetail.prefixeDocument"), t, locale),
                         ];
                         await exporterPDF({
@@ -868,6 +990,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         });
                       }}
                       surWord={async () => {
+                        const { exporterWord, metaEdition, colonne, colonnePerso } = await import("../../utils/exportateur");
                         const c = commande;
                         const cols = [
                           colonnePerso(t("commandeDetail.colComposant"), (l) => `C${l.composant_ordre} — ${l.composant_designation}`),
@@ -883,6 +1006,16 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             { libelle: t("commandeDetail.metaCommande"), valeur: c.numero },
                             { libelle: t("devisDetail.organisme"), valeur: c.organisme_nom },
                             { libelle: t("commandes.colonnes.quantite"), valeur: formaterNombre(c.quantite, locale) },
+                            {
+                              libelle: t("commandeDetail.metaDelai"),
+                              valeur: c.delai_contractuel ? formaterDate(c.delai_contractuel, locale) : "—",
+                            },
+                            {
+                              libelle: t("commandes.form.livraisonSouhaitee"),
+                              valeur: c.date_livraison_souhaitee
+                                ? formaterDate(c.date_livraison_souhaitee, locale)
+                                : "—",
+                            },
                             { libelle: t("commandeDetail.metaPrixRevient"), valeur: `${formaterNombre(devis.prix_revient, locale)} Ar` },
                             { libelle: t("commandeDetail.metaPrixVente"), valeur: `${formaterNombre(devis.prix_vente, locale)} Ar` },
                             ...metaEdition(devis.lignes_devis.length, t("commandeDetail.prefixeDocument"), t, locale),
@@ -955,7 +1088,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         </Typography>
                       </Box>
                       {!devis.valide && peutGererDevis && (
-                        <IconButton size="small" onClick={() => gererSuppressionOption(o.id)}>
+                        <IconButton
+                          size="small"
+                          onClick={() => { setErreur(""); setOptionASupprimer(o); }}
+                          disabled={optionEnCours}
+                          aria-label={t("commandeDetail.retirerOptionAria", { libelle: o.libelle })}
+                        >
                           <DeleteOutlineIcon fontSize="small" />
                         </IconButton>
                       )}
@@ -990,6 +1128,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           value={nouvelleOption.libelle}
                           onChange={(e) => setNouvelleOption((v) => ({ ...v, libelle: e.target.value }))}
                           required
+                          error={Boolean(erreursChamps.libelle)}
+                          helperText={erreursChamps.libelle}
+                          slotProps={{ htmlInput: { maxLength: 100 } }}
                         />
                         <TextField
                           label={t("commandeDetail.labelDescription")}
@@ -998,6 +1139,8 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                           margin="dense"
                           value={nouvelleOption.description}
                           onChange={(e) => setNouvelleOption((v) => ({ ...v, description: e.target.value }))}
+                          error={Boolean(erreursChamps.description)}
+                          helperText={erreursChamps.description}
                         />
                         <Stack direction="row" spacing={2}>
                           <TextField
@@ -1008,6 +1151,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             fullWidth
                             value={nouvelleOption.surcout_matiere}
                             onChange={(e) => setNouvelleOption((v) => ({ ...v, surcout_matiere: e.target.value }))}
+                            error={Boolean(erreursChamps.surcout_matiere)}
+                            helperText={erreursChamps.surcout_matiere}
+                            slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
                           />
                           <TextField
                             label={t("commandeDetail.labelSurcoutOperation")}
@@ -1017,6 +1163,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             fullWidth
                             value={nouvelleOption.surcout_operation}
                             onChange={(e) => setNouvelleOption((v) => ({ ...v, surcout_operation: e.target.value }))}
+                            error={Boolean(erreursChamps.surcout_operation)}
+                            helperText={erreursChamps.surcout_operation}
+                            slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
                           />
                         </Stack>
                         <Button type="submit" size="small" variant="outlined" sx={{ mt: 1 }} disabled={optionEnCours}>
@@ -1027,8 +1176,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   </>
                 )}
 
-                {/* Raccourcis vers les pages dédiées Devis / Estimation IA */}
-                <Stack direction="row" spacing={1} sx={{ mt: 2 }} flexWrap="wrap" useFlexGap>
+                {/* Raccourcis commerciaux : masqués aux profils en lecture seule. */}
+                {peutGererDevis && (
+                  <Stack direction="row" spacing={1} sx={{ mt: 2, flexWrap: "wrap" }} useFlexGap>
                   <Button
                     size="small"
                     variant="outlined"
@@ -1054,13 +1204,14 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     </Button>
                   )}
                 </Stack>
+                )}
 
                 {!devis.valide && peutGererDevis && (
                   <Button
                     variant="contained"
                     color="success"
                     sx={{ mt: 2 }}
-                    onClick={() => setConfirmationValidationDevis(true)}
+                    onClick={() => { setErreur(""); setConfirmationValidationDevis(true); }}
                     disabled={enCours}
                   >
                     {t("devisDetail.validerDevis")}
@@ -1072,7 +1223,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         </Box>
       </Box>
 
-      <Dialog open={dialogueEdition} onClose={() => setDialogueEdition(false)} fullWidth maxWidth="sm">
+      <Dialog
+        open={dialogueEdition}
+        onClose={() => { if (!editionRef.current) setDialogueEdition(false); }}
+        fullWidth
+        maxWidth="sm"
+      >
         <DialogTitle sx={{ fontWeight: 700 }}>
           {t("commandeDetail.dialogEditionTitre")}
         </DialogTitle>
@@ -1081,6 +1237,26 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
             {formulaireEdition && (
               <Stack spacing={2} sx={{ mt: 0.5 }}>
                 {erreur && <Alert severity="error">{erreur}</Alert>}
+                {chargementOrganismes && (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                    <CircularProgress size={16} />
+                    <Typography variant="body2" color="text.secondary">
+                      {t("catalogue.chargement")}
+                    </Typography>
+                  </Box>
+                )}
+                {erreurOrganismes && (
+                  <Alert
+                    severity="warning"
+                    action={
+                      <Button color="inherit" size="small" onClick={chargerOrganismes}>
+                        {t("commun.reessayer")}
+                      </Button>
+                    }
+                  >
+                    {erreurOrganismes}
+                  </Alert>
+                )}
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
                   <TextField
                     select
@@ -1089,6 +1265,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, organisme: e.target.value }))}
                     fullWidth
                     required
+                    disabled={chargementOrganismes}
+                    error={Boolean(erreursChamps.organisme)}
+                    helperText={erreursChamps.organisme}
                   >
                     {listeOrganismes.map((org) => (
                       <MenuItem key={org.id} value={String(org.id)}>
@@ -1103,7 +1282,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, quantite: e.target.value }))}
                     fullWidth
                     required
-                    slotProps={{ htmlInput: { min: 1 } }}
+                    error={Boolean(erreursChamps.quantite)}
+                    helperText={erreursChamps.quantite}
+                    slotProps={{ htmlInput: { min: 1, step: 1 } }}
                   />
                 </Stack>
 
@@ -1114,7 +1295,8 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     value={formulaireEdition.nature}
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, nature: e.target.value }))}
                     fullWidth
-                    helperText={t("commandes.form.helperNature")}
+                    error={Boolean(erreursChamps.nature)}
+                    helperText={erreursChamps.nature || t("commandes.form.helperNature")}
                   >
                     {["SUR_CONFECTION", "STANDARDISEE"].map((code) => (
                       <MenuItem key={code} value={code}>
@@ -1128,6 +1310,8 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     value={formulaireEdition.type_document}
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, type_document: e.target.value }))}
                     fullWidth
+                    error={Boolean(erreursChamps.type_document)}
+                    helperText={erreursChamps.type_document}
                   >
                     {CODES_TYPE_DOCUMENT.map((code) => (
                       <MenuItem key={code} value={code}>
@@ -1143,6 +1327,8 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   value={formulaireEdition.atelier}
                   onChange={(e) => setFormulaireEdition((f) => ({ ...f, atelier: e.target.value }))}
                   fullWidth
+                  error={Boolean(erreursChamps.atelier)}
+                  helperText={erreursChamps.atelier}
                 >
                   {["SPA", "SPB"].map((code) => (
                     <MenuItem key={code} value={code}>
@@ -1158,8 +1344,10 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     value={formulaireEdition.delai_contractuel}
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, delai_contractuel: e.target.value }))}
                     fullWidth
+                    required={delaiManquant}
+                    error={Boolean(erreursChamps.delai_contractuel)}
                     slotProps={{ inputLabel: { shrink: true } }}
-                    helperText={t("commandes.form.helperDelai")}
+                    helperText={erreursChamps.delai_contractuel || t("commandes.form.helperDelai")}
                   />
                   <TextField
                     label={t("commandes.form.livraisonSouhaitee")}
@@ -1167,8 +1355,9 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     value={formulaireEdition.date_livraison_souhaitee}
                     onChange={(e) => setFormulaireEdition((f) => ({ ...f, date_livraison_souhaitee: e.target.value }))}
                     fullWidth
+                    error={Boolean(erreursChamps.date_livraison_souhaitee)}
                     slotProps={{ inputLabel: { shrink: true } }}
-                    helperText={t("commandes.form.helperLivraison")}
+                    helperText={erreursChamps.date_livraison_souhaitee || t("commandes.form.helperLivraison")}
                   />
                 </Stack>
 
@@ -1177,7 +1366,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
             )}
           </DialogContent>
           <DialogActions sx={{ px: 3, pb: 2 }}>
-            <Button onClick={() => setDialogueEdition(false)} color="inherit" sx={{ textTransform: "none" }}>
+            <Button
+              onClick={() => setDialogueEdition(false)}
+              color="inherit"
+              disabled={enCoursEdition}
+              sx={{ textTransform: "none" }}
+            >
               {t("commun.annuler")}
             </Button>
             <Button
@@ -1190,7 +1384,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                 || !formulaireEdition?.quantite
               }
             >
-              {t("commun.enregistrer")}
+              {enCoursEdition ? t("commun.traitement") : t("commun.enregistrer")}
             </Button>
           </DialogActions>
         </Box>
@@ -1204,6 +1398,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         couleur="success"
         texteConfirmer={t("devisDetail.valider")}
         enCours={enCours}
+        erreur={erreur}
         onConfirmer={gererValidationDevis}
         onAnnuler={() => setConfirmationValidationDevis(false)}
       />
@@ -1216,6 +1411,7 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         couleur="primary"
         texteConfirmer={t("commandeDetail.creerDossierConfirmer")}
         enCours={enCours}
+        erreur={erreur}
         onConfirmer={gererCreationDossier}
         onAnnuler={() => setConfirmationCreationDossier(false)}
       />
@@ -1228,8 +1424,22 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         couleur="error"
         texteConfirmer={t("commandeDetail.annulerConfirmer")}
         enCours={enCours}
+        erreur={erreur}
         onConfirmer={gererAnnulation}
         onAnnuler={() => setConfirmationAnnulation(false)}
+      />
+
+      <ConfirmDialog
+        ouvert={Boolean(optionASupprimer)}
+        titre={t("commandeDetail.retirerOptionTitre")}
+        message={t("commandeDetail.retirerOptionMessage", { libelle: optionASupprimer?.libelle || "—" })}
+        icone={<DeleteOutlineIcon sx={{ fontSize: 24 }} />}
+        couleur="error"
+        texteConfirmer={t("commandeDetail.retirerOptionConfirmer")}
+        enCours={optionEnCours}
+        erreur={erreur}
+        onConfirmer={gererSuppressionOption}
+        onAnnuler={() => setOptionASupprimer(null)}
       />
     </Box>
   );

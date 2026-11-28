@@ -6,7 +6,7 @@
  *   exporterExcel({ fichier:"stock.xlsx", feuilles:[ … ] })
  *   exporterWord({ fichier:"devis.docx", titre:"Devis n°…", … })
  *
- * Les colonnes s'écrivent :
+ * Les colonnes s'écrivent :
  *   { titre: "Numéro", valeur: (l) => l.numero, align: "center" }
  *
  * Le logo INM (265×90) est chargé automatiquement à chaque export.
@@ -103,7 +103,6 @@ export async function exporterPDF({
   const { dataUrl } = await _chargerLogo();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const L = doc.internal.pageSize.getWidth(); // 210
-  const H = doc.internal.pageSize.getHeight(); // 297
   const M = 14;
   const PU = L - 2 * M; // largeur utile
 
@@ -286,7 +285,6 @@ export async function exporterExcel({ fichier, feuilles }) {
     const lg = feuille.lignes || [];
 
     const dCol = String.fromCharCode(64 + cols.length); // ex. "G" pour 7 colonnes
-    const plage = `A1:${dCol}1`;
 
     // Ligne 1 : République merged A…1
     ws.mergeCells(`A1:${dCol}1`);

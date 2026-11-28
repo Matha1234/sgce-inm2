@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, CircularProgress, Dialog, DialogContent,
   DialogTitle, IconButton, MenuItem, Paper, Stack, Table, TableBody,
@@ -15,21 +15,20 @@ import { useSelector } from "react-redux";
 import { listerCommandes } from "../api/commandesApi";
 import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
-import { VALEUR_VIDE } from "../i18n/formatters";
+import { formaterDate } from "../i18n/formatters";
 import {
   LIBELLES_NATURE_COMMANDE, LIBELLES_STATUT_COMMANDE,
 } from "../constants/roles";
-import {
-  exporterPDF, exporterExcel, metaEdition,
-  colonne, colonnePerso,
-} from "../utils/exportateur";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import BoutonExport from "../components/common/BoutonExport";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
+import { messageErreurApi } from "../utils/erreursApi";
+import { peutGererCommercial } from "../utils/permissions";
 import NouvelleCommandeForm from "../components/commandes/NouvelleCommandeForm";
 import CommandeDetailContent from "../components/commandes/CommandeDetailContent";
 
@@ -50,7 +49,7 @@ export default function CommandesListPage() {
   const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((s) => s.auth);
   const role = utilisateur?.role;
-  const peutCreer = role === "ADMIN" || role === "AGENT_SDO";
+  const peutCreer = peutGererCommercial(utilisateur);
   const peutVoir = Boolean(role);
 
   const { afficherSucces } = useNotifier();
@@ -64,19 +63,55 @@ export default function CommandesListPage() {
 
   const [modaleCreationOuverte, setModaleCreationOuverte] = useState(false);
   const [commandeSelectionneeId, setCommandeSelectionneeId] = useState(null);
+  const generationRequete = useRef(0);
 
-  const charger = () => {
+  const chargerDonnees = useCallback(async () => {
+    const generation = ++generationRequete.current;
+    try {
+      const d = await listerCommandes();
+      if (generation === generationRequete.current) {
+        setCommandes(Array.isArray(d) ? d : d.results || []);
+        setErreur("");
+      }
+    } catch (err) {
+      if (generation === generationRequete.current) {
+        setErreur(messageErreurApi(err, t, { repli: t("commandes.chargementErreur") }));
+      }
+    } finally {
+      if (generation === generationRequete.current) setChargement(false);
+    }
+  }, [t]);
+
+  const charger = useCallback(() => {
     setChargement(true);
+    setErreur("");
     setPage(0);
-    listerCommandes()
-      .then((d) => setCommandes(Array.isArray(d) ? d : d.results || []))
-      .catch(() => setErreur(t("commandes.chargementErreur")))
-      .finally(() => setChargement(false));
-  };
+    return chargerDonnees();
+  }, [chargerDonnees]);
 
   useEffect(() => {
-    charger();
-  }, []);
+    let actif = true;
+    const generation = ++generationRequete.current;
+    listerCommandes()
+      .then((d) => {
+        if (actif && generation === generationRequete.current) {
+          setCommandes(Array.isArray(d) ? d : d.results || []);
+          setErreur("");
+        }
+      })
+      .catch((err) => {
+        if (actif && generation === generationRequete.current) {
+          setErreur(messageErreurApi(err, t, { repli: t("commandes.chargementErreur") }));
+        }
+      })
+      .finally(() => {
+        if (actif && generation === generationRequete.current) setChargement(false);
+      });
+    return () => {
+      actif = false;
+      if (generation === generationRequete.current) generationRequete.current += 1;
+    };
+  }, [t]);
 
   const commandesFiltrees = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -134,7 +169,16 @@ export default function CommandesListPage() {
       />
 
       {erreur && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErreur("")}>
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          onClose={() => setErreur("")}
+          action={(
+            <Button color="inherit" size="small" onClick={charger} disabled={chargement}>
+              {t("commun.reessayer")}
+            </Button>
+          )}
+        >
           {erreur}
         </Alert>
       )}
@@ -142,8 +186,7 @@ export default function CommandesListPage() {
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between", flexShrink: 0 }}
+        sx={{ mb: 2, alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}
       >
         <SearchField
           valeur={recherche}
@@ -182,7 +225,8 @@ export default function CommandesListPage() {
 
         <BoutonExport
           surPdf={async () => {
-            await exporterPDF({
+            const e = await import("../utils/exportateur");
+            await e.exporterPDF({
               fichier: `Commandes_${Date.now()}.pdf`,
               titre: t("commandes.exportTitre"),
               sousTitre: recherche
@@ -190,20 +234,22 @@ export default function CommandesListPage() {
                 : filtreStatut
                   ? t("commandes.exportStatut", { statut: tRef("statutsCommande", filtreStatut, LIBELLES_STATUT_COMMANDE) })
                   : "",
-              meta: metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
+              meta: e.metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
               colonnes: [
-                colonne(t("commandes.colonnes.numero"), "numero"),
-                colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
-                colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
-                colonne(t("commandes.colonnes.atelier"), "atelier"),
-                colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
-                colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
+                e.colonne(t("commandes.colonnes.numero"), "numero"),
+                e.colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
+                e.colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
+                e.colonne(t("commandes.colonnes.atelier"), "atelier"),
+                e.colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
+                e.colonne(t("commandes.colonnes.livraisonSouhaitee"), "date_livraison_souhaitee"),
+                e.colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
               ],
               lignes: commandesFiltrees,
             });
           }}
           surExcel={async () => {
-            await exporterExcel({
+            const e = await import("../utils/exportateur");
+            await e.exporterExcel({
               fichier: `Commandes_${Date.now()}.xlsx`,
               feuilles: [{
                 nom: t("commandes.exportFeuille"),
@@ -213,15 +259,16 @@ export default function CommandesListPage() {
                   : filtreStatut
                     ? t("commandes.exportStatut", { statut: tRef("statutsCommande", filtreStatut, LIBELLES_STATUT_COMMANDE) })
                     : "",
-                meta: metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
+                meta: e.metaEdition(commandesFiltrees.length, t("commandes.exportDocument"), t, locale),
                 colonnes: [
-                  colonne(t("commandes.colonnes.numero"), "numero"),
-                  colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
-                  colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
-                  colonne(t("commandes.colonnes.atelier"), "atelier"),
-                  colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
-                  colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
-                  colonnePerso(t("commandes.colonnes.quantite"), (c) => String(c.quantite)),
+                  e.colonne(t("commandes.colonnes.numero"), "numero"),
+                  e.colonne(t("commandes.colonnes.organisme"), "organisme_nom"),
+                  e.colonnePerso(t("commandes.colonnes.nature"), (c) => tRef("naturesCommande", c.nature, LIBELLES_NATURE_COMMANDE)),
+                  e.colonne(t("commandes.colonnes.atelier"), "atelier"),
+                  e.colonne(t("commandes.colonnes.delai"), "delai_contractuel"),
+                  e.colonne(t("commandes.colonnes.livraisonSouhaitee"), "date_livraison_souhaitee"),
+                  e.colonnePerso(t("commandes.colonnes.statut"), (c) => tRef("statutsCommande", c.statut, LIBELLES_STATUT_COMMANDE)),
+                  e.colonnePerso(t("commandes.colonnes.quantite"), (c) => String(c.quantite)),
                 ],
                 lignes: commandesFiltrees,
               }],
@@ -265,7 +312,7 @@ export default function CommandesListPage() {
             sx={{
               // Hauteur limitée seulement si ≥ 5 lignes → plus de zone vide colorée
               maxHeight: cadrePlein ? (hauteurCadre ?? 320) : "none",
-              overflow: cadrePlein ? "auto" : "visible",
+              overflow: "auto",
               bgcolor: "background.paper",
             }}
           >
@@ -286,6 +333,9 @@ export default function CommandesListPage() {
                   </EnTeteTriable>
                   <EnTeteTriable cle="delai_contractuel" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
                     {t("commandes.colonnes.delai")}
+                  </EnTeteTriable>
+                  <EnTeteTriable cle="date_livraison_souhaitee" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
+                    {t("commandes.colonnes.livraisonSouhaitee")}
                   </EnTeteTriable>
                   <EnTeteTriable cle="statut" cleTri={cleTri} directionTri={directionTri} onTri={gererTri}>
                     {t("commandes.colonnes.statut")}
@@ -309,7 +359,8 @@ export default function CommandesListPage() {
                       {tRef("naturesCommande", commande.nature, LIBELLES_NATURE_COMMANDE)}
                     </TableCell>
                     <TableCell align="center">{commande.atelier}</TableCell>
-                    <TableCell align="center">{commande.delai_contractuel || VALEUR_VIDE}</TableCell>
+                    <TableCell align="center">{formaterDate(commande.delai_contractuel, locale)}</TableCell>
+                    <TableCell align="center">{formaterDate(commande.date_livraison_souhaitee, locale)}</TableCell>
                     <TableCell align="center">
                       <Typography
                         variant="body2"
@@ -325,6 +376,7 @@ export default function CommandesListPage() {
                       <Tooltip title={t("commandes.voirCommande")}>
                         <IconButton
                           size="small"
+                          aria-label={t("commandes.voirCommande")}
                           onClick={() => setCommandeSelectionneeId(commande.id)}
                           sx={{
                             color: "primary.main",
@@ -339,7 +391,7 @@ export default function CommandesListPage() {
                 ))}
                 {commandesPaginees.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={7} align="center" sx={{ py: 5, color: "text.secondary" }}>
+                    <TableCell colSpan={8} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreStatut
                         ? t("commandes.aucunFiltre")
                         : t("commandes.aucuneCommande")}
@@ -380,7 +432,7 @@ export default function CommandesListPage() {
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("commandes.nouvelleCommande")}
-          <IconButton onClick={() => setModaleCreationOuverte(false)} size="small">
+          <IconButton onClick={() => setModaleCreationOuverte(false)} aria-label={t("commun.fermer")} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>
@@ -400,7 +452,7 @@ export default function CommandesListPage() {
       >
         <DialogTitle sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {t("commandes.detailCommande")}
-          <IconButton onClick={() => setCommandeSelectionneeId(null)} size="small">
+          <IconButton onClick={() => setCommandeSelectionneeId(null)} aria-label={t("commun.fermer")} size="small">
             <CloseIcon fontSize="small" />
           </IconButton>
         </DialogTitle>

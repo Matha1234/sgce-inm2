@@ -1,5 +1,6 @@
 {
-    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "python-envs.defaultEnvManager": "ms-python.python:venv",
+    "python.defaultInterpreterPath": "${workspaceFolder}/sgce_backend/venv/Scripts/python.exe",
     "cSpell.language": "en,fr",
     "cSpell.dictionaries": [
         "en_US",

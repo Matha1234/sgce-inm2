@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AppBar, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, Divider, Drawer, IconButton, keyframes, List, ListItemButton, ListItemIcon,
-  ListItemText, Menu, MenuItem, Stack, Toolbar, Tooltip, Typography,
+  Alert, AppBar, Badge, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
+  DialogContent, Divider, Drawer, IconButton, keyframes, LinearProgress, List, ListItemButton,
+  ListItemIcon, ListItemText, Menu, MenuItem, Stack, Toolbar, Tooltip, Typography, useMediaQuery,
 } from "@mui/material";
 import MenuIcon from "@mui/icons-material/Menu";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
@@ -54,6 +54,13 @@ import {
 } from "../api/utilisateursApi";
 import { listerMessagesRecus } from "../api/messagerieApi";
 import { COULEURS_ROLES, LIBELLES_ROLES } from "../constants/roles";
+import {
+  aLeRole,
+  ROLES_ADMIN,
+  ROLES_COMMANDES,
+  ROLES_RENTABILITE,
+  ROLES_STOCK,
+} from "../utils/permissions";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import AvatarStatut from "../components/common/AvatarStatut";
 import SelecteurLangue from "../components/common/SelecteurLangue";
@@ -61,6 +68,7 @@ import { useNotifier } from "../components/common/Notifier";
 import { useLangue } from "../i18n/LangueProvider";
 import { formaterDateLongue, VALEUR_VIDE } from "../i18n/formatters";
 import { urlMedia } from "../utils/media";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 import logoInm from "../assets/logo-inm.png";
 
 const LARGEUR_SIDEBAR_OUVERTE = 180;
@@ -88,16 +96,16 @@ const HAUTEUR_NAV = { xs: 44, sm: 46 };
 
 const ELEMENTS_MENU = [
   { cle: "nav.tableauDeBord", to: "/", icon: <DashboardIcon />, roles: null },
-  { cle: "nav.commandes", to: "/commandes", icon: <AssignmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.clients", to: "/clients", icon: <BusinessIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.devis", to: "/devis", icon: <RequestQuoteIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.estimations", to: "/estimations", icon: <PsychologyIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.production", to: "/dossiers", icon: <PrecisionManufacturingIcon />, roles: ["ADMIN", "CHEF_ATELIER", "AGENT_SDO"] },
-  { cle: "nav.stock", to: "/stock", icon: <Inventory2Icon />, roles: ["ADMIN", "MAGASINIER"] },
-  { cle: "nav.facturation", to: "/factures", icon: <ReceiptLongIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.rentabilite", to: "/rentabilite", icon: <AssessmentIcon />, roles: ["ADMIN", "AGENT_SDO"] },
-  { cle: "nav.utilisateurs", to: "/utilisateurs", icon: <PeopleIcon />, roles: ["ADMIN"] },
-  { cle: "nav.catalogue", to: "/catalogue", icon: <CategoryIcon />, roles: ["ADMIN"] },
+  { cle: "nav.commandes", to: "/commandes", icon: <AssignmentIcon />, roles: null },
+  { cle: "nav.clients", to: "/clients", icon: <BusinessIcon />, roles: ROLES_COMMANDES },
+  { cle: "nav.devis", to: "/devis", icon: <RequestQuoteIcon />, roles: ROLES_COMMANDES },
+  { cle: "nav.estimations", to: "/estimations", icon: <PsychologyIcon />, roles: ROLES_COMMANDES },
+  { cle: "nav.production", to: "/dossiers", icon: <PrecisionManufacturingIcon />, roles: null },
+  { cle: "nav.stock", to: "/stock", icon: <Inventory2Icon />, roles: ROLES_STOCK },
+  { cle: "nav.facturation", to: "/factures", icon: <ReceiptLongIcon />, roles: ROLES_COMMANDES },
+  { cle: "nav.rentabilite", to: "/rentabilite", icon: <AssessmentIcon />, roles: ROLES_RENTABILITE },
+  { cle: "nav.utilisateurs", to: "/utilisateurs", icon: <PeopleIcon />, roles: ROLES_ADMIN },
+  { cle: "nav.catalogue", to: "/catalogue", icon: <CategoryIcon />, roles: null },
   { cle: "nav.parametres", to: "/parametres", icon: <SettingsIcon />, roles: null },
 ];
 
@@ -127,14 +135,24 @@ function nomComplet(utilisateur) {
   return complet || utilisateur.username;
 }
 
+function lireEvenementAuth() {
+  try {
+    const brut = sessionStorage.getItem(CLE_EVENEMENT_AUTH);
+    return brut ? JSON.parse(brut) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function AppLayout() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { afficherSucces } = useNotifier();
+  const { afficherSucces, afficherErreur } = useNotifier();
   const { t, tRef, locale } = useLangue();
   const { utilisateur, estAuthentifie } = useSelector((state) => state.auth);
   const { liste: notifications, nonLues } = useSelector((state) => state.notifications);
-  const mode = useSelector((state) => state.theme.mode);
+  const { mode } = useSelector((state) => state.theme.mode);
+  const estMobile = useMediaQuery("(max-width:599.95px)");
 
   const [sidebarOuverte, setSidebarOuverte] = useState(() => {
     const enregistre = localStorage.getItem(CLE_SIDEBAR);
@@ -144,14 +162,32 @@ export default function AppLayout() {
   const [ancrageMessages, setAncrageMessages] = useState(null);
   const [ancrageProfil, setAncrageProfil] = useState(null);
   const [televersementPhoto, setTeleversementPhoto] = useState(false);
+  const [erreurPhoto, setErreurPhoto] = useState("");
   const [messages, setMessages] = useState([]);
   const [messagesNonLus, setMessagesNonLus] = useState(0);
-  const [evenementAuth, setEvenementAuth] = useState(null);
+  const [chargementMessages, setChargementMessages] = useState(false);
+  const [erreurMessages, setErreurMessages] = useState("");
+  const [chargementNotifications, setChargementNotifications] = useState(false);
+  const [erreurNotifications, setErreurNotifications] = useState("");
+  const [erreurActionNotifications, setErreurActionNotifications] = useState("");
+  const [actionNotificationEnCours, setActionNotificationEnCours] = useState("");
+  const [effacementNotificationsEnCours, setEffacementNotificationsEnCours] = useState(false);
+  const [evenementAuth, setEvenementAuth] = useState(lireEvenementAuth);
   const [dialogueDeconnexionOuvert, setDialogueDeconnexionOuvert] = useState(false);
   const [confirmationViderNotifs, setConfirmationViderNotifs] = useState(false);
   const inputPhotoRef = useRef(null);
+  const demandeNotifications = useRef(0);
+  const demandeMessages = useRef(0);
+  const requeteNotificationsEnCours = useRef(false);
+  const requeteMessagesEnCours = useRef(false);
+  const verrouNotification = useRef(false);
+  const verrouPhoto = useRef(false);
+  const generationSession = useRef(0);
 
-  const largeurSidebar = sidebarOuverte ? LARGEUR_SIDEBAR_OUVERTE : LARGEUR_SIDEBAR_REDUITE;
+  // Sur mobile, le rail d'icônes reste visible mais l'état développé est ignoré
+  // afin de préserver la largeur utile du contenu.
+  const sidebarAgrandie = sidebarOuverte && !estMobile;
+  const largeurSidebar = sidebarAgrandie ? LARGEUR_SIDEBAR_OUVERTE : LARGEUR_SIDEBAR_REDUITE;
 
   const basculerSidebar = () => {
     setSidebarOuverte((valeur) => {
@@ -160,46 +196,71 @@ export default function AppLayout() {
     });
   };
 
-  const chargerNotifications = async () => {
+  const chargerNotifications = useCallback(async () => {
+    if (!estAuthentifie || requeteNotificationsEnCours.current) return false;
+    requeteNotificationsEnCours.current = true;
+    const demande = ++demandeNotifications.current;
+    const generation = generationSession.current;
+    setChargementNotifications(true);
+    setErreurNotifications("");
     try {
       const data = await listerNotifications();
-      dispatch(setNotifications(Array.isArray(data) ? data : data.results || []));
-    } catch {
-      // silencieux : l'absence de notifications ne doit pas bloquer l'UI
+      if (demande === demandeNotifications.current && generation === generationSession.current) {
+        dispatch(setNotifications(Array.isArray(data) ? data : data.results || []));
+      }
+      return true;
+    } catch (err) {
+      if (demande === demandeNotifications.current && generation === generationSession.current) {
+        setErreurNotifications(messageErreurApi(err, t, { repli: t("navbar.erreurChargementNotifications") }));
+      }
+      return false;
+    } finally {
+      requeteNotificationsEnCours.current = false;
+      if (demande === demandeNotifications.current) setChargementNotifications(false);
     }
-  };
+  }, [dispatch, estAuthentifie, t]);
 
-  const chargerMessages = async () => {
+  const chargerMessages = useCallback(async () => {
+    if (!estAuthentifie || requeteMessagesEnCours.current) return false;
+    requeteMessagesEnCours.current = true;
+    const demande = ++demandeMessages.current;
+    const generation = generationSession.current;
+    setChargementMessages(true);
+    setErreurMessages("");
     try {
       const data = await listerMessagesRecus();
       const liste = Array.isArray(data) ? data : data.results || [];
-      setMessages(liste);
-      setMessagesNonLus(liste.filter((m) => !m.lu).length);
-    } catch {
-      // silencieux
+      if (demande === demandeMessages.current && generation === generationSession.current) {
+        setMessages(liste);
+        setMessagesNonLus(liste.filter((m) => !m.lu).length);
+      }
+      return true;
+    } catch (err) {
+      if (demande === demandeMessages.current && generation === generationSession.current) {
+        setErreurMessages(messageErreurApi(err, t, { repli: t("navbar.erreurChargementMessages") }));
+      }
+      return false;
+    } finally {
+      requeteMessagesEnCours.current = false;
+      if (demande === demandeMessages.current && generation === generationSession.current) {
+        setChargementMessages(false);
+      }
     }
-  };
+  }, [estAuthentifie, t]);
 
-  // Polling uniquement si authentifié — évite les 401 en boucle après logout
+  // Polling uniquement si authentifié — évite les 401 en boucle après logout.
+  // Les verrous de requête empechent aussi les cycles longs de se chevaucher.
   useEffect(() => {
-    if (!estAuthentifie) {
-      return undefined;
-    }
+    if (!estAuthentifie) return undefined;
 
     let actif = true;
-
-    // Notifications et messages sont indépendants : les charger en
-    // parallèle évite d'additionner leur latence à chaque cycle.
-    const lancer = async () => {
+    const lancer = () => {
       if (!actif || document.hidden) return;
-      await Promise.allSettled([chargerNotifications(), chargerMessages()]);
+      Promise.allSettled([chargerNotifications(), chargerMessages()]);
     };
 
     lancer();
     const intervalle = setInterval(lancer, 30000);
-
-    // Rafraîchit dès que l'onglet redevient visible (le polling est suspendu
-    // en arrière-plan pour ne pas charger le serveur inutilement).
     const surVisibilite = () => {
       if (!document.hidden) lancer();
     };
@@ -210,64 +271,95 @@ export default function AppLayout() {
       clearInterval(intervalle);
       document.removeEventListener("visibilitychange", surVisibilite);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [estAuthentifie]);
+  }, [chargerMessages, chargerNotifications, estAuthentifie]);
 
   useEffect(() => {
-    const brut = sessionStorage.getItem(CLE_EVENEMENT_AUTH);
-    if (brut) {
-      try {
-        setEvenementAuth(JSON.parse(brut));
-      } catch {
-        setEvenementAuth(null);
-      }
-      sessionStorage.removeItem(CLE_EVENEMENT_AUTH);
-    }
+    sessionStorage.removeItem(CLE_EVENEMENT_AUTH);
   }, []);
 
+  const signalerEchecNotifications = (err, repli) => {
+    const message = messageErreurApi(err, t, { repli });
+    setErreurActionNotifications(message);
+    afficherErreur(message);
+  };
+
   const gererClicNotification = async (notification) => {
-    if (!notification.lue) {
+    if (notification.lue || verrouNotification.current) return;
+    verrouNotification.current = true;
+    setActionNotificationEnCours(`lue:${notification.id}`);
+    setErreurActionNotifications("");
+    try {
+      await marquerNotificationLue(notification.id);
+      demandeNotifications.current += 1;
       dispatch(marquerLue(notification.id));
-      try {
-        await marquerNotificationLue(notification.id);
-      } catch {
-        // pas bloquant
-      }
+    } catch (err) {
+      signalerEchecNotifications(err, t("navbar.erreurActionNotifications"));
+    } finally {
+      verrouNotification.current = false;
+      setActionNotificationEnCours("");
     }
   };
 
   const gererToutMarquerLu = async () => {
-    dispatch(marquerToutesLues());
+    if (nonLues === 0 || verrouNotification.current) return;
+    verrouNotification.current = true;
+    setActionNotificationEnCours("toutes");
+    setErreurActionNotifications("");
     try {
       await marquerToutesNotificationsLues();
-    } catch {
-      // pas bloquant
+      demandeNotifications.current += 1;
+      dispatch(marquerToutesLues());
+    } catch (err) {
+      signalerEchecNotifications(err, t("navbar.erreurActionNotifications"));
+    } finally {
+      verrouNotification.current = false;
+      setActionNotificationEnCours("");
     }
   };
 
   const gererSupprimerNotification = async (evenement, id) => {
     evenement.stopPropagation();
-    dispatch(supprimerNotification(id));
+    if (verrouNotification.current) return;
+    verrouNotification.current = true;
+    setActionNotificationEnCours(`supprimer:${id}`);
+    setErreurActionNotifications("");
     try {
       await apiSupprimerNotification(id);
-    } catch {
-      // pas bloquant
+      demandeNotifications.current += 1;
+      dispatch(supprimerNotification(id));
+    } catch (err) {
+      signalerEchecNotifications(err, t("navbar.erreurActionNotifications"));
+    } finally {
+      verrouNotification.current = false;
+      setActionNotificationEnCours("");
     }
   };
 
   const demanderViderNotifications = () => {
+    if (verrouNotification.current) return;
     setAncrageNotifs(null);
     setConfirmationViderNotifs(true);
   };
 
   const gererViderNotifications = async () => {
-    setConfirmationViderNotifs(false);
-    dispatch(viderNotifications());
+    if (verrouNotification.current) return;
+    verrouNotification.current = true;
+    setEffacementNotificationsEnCours(true);
+    setActionNotificationEnCours("vider");
+    setErreurActionNotifications("");
     try {
       await apiSupprimerToutesNotifications();
+      demandeNotifications.current += 1;
+      dispatch(viderNotifications());
+      setConfirmationViderNotifs(false);
       afficherSucces(t("navbar.notificationsSupprimees"));
-    } catch {
-      // pas bloquant
+    } catch (err) {
+      signalerEchecNotifications(err, t("navbar.erreurActionNotifications"));
+      setConfirmationViderNotifs(false);
+    } finally {
+      verrouNotification.current = false;
+      setEffacementNotificationsEnCours(false);
+      setActionNotificationEnCours("");
     }
   };
 
@@ -282,37 +374,45 @@ export default function AppLayout() {
 
   // Hard redirect : coupe polling, requêtes en cours et état bloqué
   const confirmerDeconnexion = () => {
+    generationSession.current += 1;
     setDialogueDeconnexionOuvert(false);
     dispatch(logout());
     window.location.assign("/login");
   };
 
   const gererChoixPhoto = () => {
-    inputPhotoRef.current?.click();
+    if (!verrouPhoto.current) inputPhotoRef.current?.click();
   };
 
   const gererChangementPhoto = async (evenement) => {
     const fichier = evenement.target.files?.[0];
     evenement.target.value = "";
-    if (!fichier) return;
+    if (!fichier || verrouPhoto.current) return;
+    if (!fichier.type.startsWith("image/")) {
+      setErreurPhoto(t("navbar.erreurPhoto"));
+      return;
+    }
+    verrouPhoto.current = true;
     setTeleversementPhoto(true);
+    setErreurPhoto("");
     try {
       const utilisateurMisAJour = await mettreAJourPhotoProfil(fichier);
       dispatch(setUtilisateur(utilisateurMisAJour));
       afficherSucces(t("navbar.photoMiseAJour"));
-    } catch {
-      // pas bloquant
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      const message = champs.photo || messageErreurApi(err, t, { repli: t("navbar.erreurPhoto") });
+      setErreurPhoto(message);
+      afficherErreur(message);
     } finally {
+      verrouPhoto.current = false;
       setTeleversementPhoto(false);
     }
   };
 
   const menuVisible = useMemo(
-    () =>
-      ELEMENTS_MENU.filter(
-        (item) => !item.roles || utilisateur?.role === "ADMIN" || item.roles.includes(utilisateur?.role)
-      ),
-    [utilisateur?.role]
+    () => ELEMENTS_MENU.filter((item) => !item.roles || aLeRole(utilisateur, item.roles)),
+    [utilisateur]
   );
 
   const couleurAvatar = COULEURS_ROLES[utilisateur?.role] || "#455A64";
@@ -364,7 +464,7 @@ export default function AppLayout() {
             gap: 1,
           }}
         >
-          <Stack direction="row" alignItems="center" spacing={1} sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={1} sx={{ minWidth: 0, alignItems: "center" }}>
             <Box
               component="img"
               src={logoInm}
@@ -392,10 +492,10 @@ export default function AppLayout() {
 
           <Stack
             direction="row"
-            alignItems="center"
             spacing={0.2}
             sx={{
               ml: "auto",
+              alignItems: "center",
               "& .MuiIconButton-root": {
                 color: "rgba(255,255,255,0.92)",
                 width: 32,
@@ -410,17 +510,26 @@ export default function AppLayout() {
           >
             <SelecteurLangue variante="navbar" />
             <Tooltip title={t("navbar.notifications")}>
-              <IconButton color="inherit" size="small" onClick={(e) => setAncrageNotifs(e.currentTarget)}>
+              <IconButton
+                color="inherit"
+                size="small"
+                aria-label={t("navbar.notifications")}
+                aria-haspopup="menu"
+                aria-expanded={Boolean(ancrageNotifs)}
+                aria-controls={ancrageNotifs ? "menu-notifications" : undefined}
+                onClick={(e) => setAncrageNotifs(e.currentTarget)}
+              >
                 <Badge badgeContent={nonLues} color="error">
                   {nonLues > 0 ? <NotificationsIcon fontSize="small" /> : <NotificationsNoneIcon fontSize="small" />}
                 </Badge>
               </IconButton>
             </Tooltip>
             <Menu
+              id="menu-notifications"
               anchorEl={ancrageNotifs}
               open={Boolean(ancrageNotifs)}
               onClose={() => setAncrageNotifs(null)}
-              PaperProps={{ sx: { width: 320, maxHeight: 420, overflow: "hidden" } }}
+              slotProps={{ paper: { sx: { width: 320, maxHeight: 420, overflow: "hidden" } } }}
             >
               <Box
                 sx={{
@@ -428,7 +537,7 @@ export default function AppLayout() {
                   bgcolor: "action.hover",
                 }}
               >
-                <Stack direction="row" alignItems="center" spacing={1}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                   <NotificationsIcon fontSize="small" color="action" />
                   <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                     {t("navbar.notifications")}
@@ -440,14 +549,25 @@ export default function AppLayout() {
                 <Stack direction="row" spacing={0.5}>
                   {nonLues > 0 && (
                     <Tooltip title={t("navbar.toutMarquerLu")}>
-                      <IconButton size="small" onClick={gererToutMarquerLu}>
+                      <IconButton
+                        size="small"
+                        aria-label={t("navbar.toutMarquerLu")}
+                        onClick={gererToutMarquerLu}
+                        disabled={Boolean(actionNotificationEnCours)}
+                      >
                         <DoneAllIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>
                   )}
                   {notifications.length > 0 && (
                     <Tooltip title={t("navbar.supprimerNotifications")}>
-                      <IconButton size="small" color="error" onClick={demanderViderNotifications}>
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label={t("navbar.supprimerNotifications")}
+                        onClick={demanderViderNotifications}
+                        disabled={Boolean(actionNotificationEnCours)}
+                      >
                         <DeleteSweepIcon fontSize="small" />
                       </IconButton>
                     </Tooltip>
@@ -455,7 +575,34 @@ export default function AppLayout() {
                 </Stack>
               </Box>
               <Divider />
-              {notifications.length === 0 && (
+              {chargementNotifications && (
+                <LinearProgress aria-label={t("navbar.actualiserNotifications")} sx={{ height: 2 }} />
+              )}
+              {erreurNotifications && (
+                <Alert
+                  severity="error"
+                  sx={{ mx: 1, mt: 1 }}
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      aria-label={t("navbar.actualiserNotifications")}
+                      onClick={chargerNotifications}
+                      disabled={chargementNotifications}
+                    >
+                      {t("commun.reessayer")}
+                    </Button>
+                  }
+                >
+                  {erreurNotifications}
+                </Alert>
+              )}
+              {erreurActionNotifications && (
+                <Alert severity="error" sx={{ mx: 1, mt: 1 }}>
+                  {erreurActionNotifications}
+                </Alert>
+              )}
+              {notifications.length === 0 && !chargementNotifications && !erreurNotifications && (
                 <Box sx={{ px: 2, py: 3, textAlign: "center" }}>
                   <NotificationsNoneIcon sx={{ fontSize: 36, color: "text.disabled", mb: 1 }} />
                   <Typography variant="body2" color="text.secondary">
@@ -463,11 +610,12 @@ export default function AppLayout() {
                   </Typography>
                 </Box>
               )}
-              <Box sx={{ maxHeight: 300, overflowY: "auto" }}>
+              <Box sx={{ maxHeight: 300, overflowY: "auto" }} aria-busy={chargementNotifications}>
                 {notifications.slice(0, 15).map((notification, index) => (
                   <Box key={notification.id}>
                     <MenuItem
                       onClick={() => gererClicNotification(notification)}
+                      disabled={Boolean(actionNotificationEnCours)}
                       sx={{
                         whiteSpace: "normal",
                         alignItems: "flex-start",
@@ -490,7 +638,7 @@ export default function AppLayout() {
                         {ICONES_CATEGORIE_NOTIF[notification.categorie] || <NotificationsNoneIcon fontSize="small" />}
                       </Box>
                       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                        <Stack direction="row" alignItems="center" spacing={0.75}>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
                           {!notification.lue && (
                             <FiberManualRecordIcon sx={{ fontSize: 8, color: "primary.main" }} />
                           )}
@@ -521,7 +669,9 @@ export default function AppLayout() {
                         <IconButton
                           size="small"
                           className="bouton-supprimer-notif"
+                          aria-label={`${t("commun.supprimer")} : ${notification.message}`}
                           onClick={(e) => gererSupprimerNotification(e, notification.id)}
+                          disabled={Boolean(actionNotificationEnCours)}
                           sx={{ opacity: { xs: 1, sm: 0 }, transition: "opacity 0.15s" }}
                         >
                           <CloseIcon fontSize="small" />
@@ -535,22 +685,36 @@ export default function AppLayout() {
             </Menu>
 
             <Tooltip title={t("navbar.messagerie")}>
-              <IconButton color="inherit" size="small" onClick={(e) => setAncrageMessages(e.currentTarget)}>
+              <IconButton
+                color="inherit"
+                size="small"
+                aria-label={t("navbar.messagerie")}
+                aria-haspopup="menu"
+                aria-expanded={Boolean(ancrageMessages)}
+                aria-controls={ancrageMessages ? "menu-messages" : undefined}
+                onClick={(e) => setAncrageMessages(e.currentTarget)}
+              >
                 <Badge badgeContent={messagesNonLus} color="error">
                   <MailOutlineIcon fontSize="small" />
                 </Badge>
               </IconButton>
             </Tooltip>
             <Tooltip title={mode === "clair" ? t("navbar.modeSombre") : t("navbar.modeClair")}>
-              <IconButton color="inherit" size="small" onClick={() => dispatch(basculerMode())}>
+              <IconButton
+                color="inherit"
+                size="small"
+                aria-label={mode === "clair" ? t("navbar.modeSombre") : t("navbar.modeClair")}
+                onClick={() => dispatch(basculerMode())}
+              >
                 {mode === "clair" ? <DarkModeIcon fontSize="small" /> : <LightModeIcon fontSize="small" />}
               </IconButton>
             </Tooltip>
             <Menu
+              id="menu-messages"
               anchorEl={ancrageMessages}
               open={Boolean(ancrageMessages)}
               onClose={() => setAncrageMessages(null)}
-              PaperProps={{ sx: { width: 340, maxHeight: 440, overflow: "hidden" } }}
+              slotProps={{ paper: { sx: { width: 340, maxHeight: 440, overflow: "hidden" } } }}
             >
               <Box
                 sx={{
@@ -558,7 +722,7 @@ export default function AppLayout() {
                   bgcolor: "action.hover",
                 }}
               >
-                <Stack direction="row" alignItems="center" spacing={1}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                   <MailOutlineIcon fontSize="small" color="action" />
                   <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                     {t("navbar.messagerie")}
@@ -569,7 +733,29 @@ export default function AppLayout() {
                 </Stack>
               </Box>
               <Divider />
-              {messages.length === 0 && (
+              {chargementMessages && (
+                <LinearProgress aria-label={t("navbar.actualiserMessages")} sx={{ height: 2 }} />
+              )}
+              {erreurMessages && (
+                <Alert
+                  severity="error"
+                  sx={{ mx: 1, mt: 1 }}
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      aria-label={t("navbar.actualiserMessages")}
+                      onClick={chargerMessages}
+                      disabled={chargementMessages}
+                    >
+                      {t("commun.reessayer")}
+                    </Button>
+                  }
+                >
+                  {erreurMessages}
+                </Alert>
+              )}
+              {messages.length === 0 && !chargementMessages && !erreurMessages && (
                 <Box sx={{ px: 2, py: 3, textAlign: "center" }}>
                   <MailOutlineIcon sx={{ fontSize: 36, color: "text.disabled", mb: 1 }} />
                   <Typography variant="body2" color="text.secondary">
@@ -577,11 +763,15 @@ export default function AppLayout() {
                   </Typography>
                 </Box>
               )}
-              <Box sx={{ maxHeight: 300, overflowY: "auto" }}>
+              <Box sx={{ maxHeight: 300, overflowY: "auto" }} aria-busy={chargementMessages}>
                 {messages.slice(0, 15).map((message, index) => (
                   <Box key={message.id}>
                     <MenuItem
-                      onClick={() => setAncrageMessages(null)}
+                      aria-label={t("navbar.ouvrirMessage")}
+                      onClick={() => {
+                        setAncrageMessages(null);
+                        navigate(`/messagerie?message=${encodeURIComponent(message.id)}`);
+                      }}
                       sx={{
                         whiteSpace: "normal",
                         alignItems: "flex-start",
@@ -597,7 +787,7 @@ export default function AppLayout() {
                         <MailOutlineIcon fontSize="small" />
                       </Box>
                       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                        <Stack direction="row" alignItems="center" spacing={0.75}>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: "center" }}>
                           {!message.lu && <FiberManualRecordIcon sx={{ fontSize: 8, color: "primary.main" }} />}
                           <Typography
                             variant="body2"
@@ -612,7 +802,7 @@ export default function AppLayout() {
                           </Typography>
                         </Stack>
                         <Typography variant="body2" noWrap sx={{ fontSize: 12.5, color: "text.secondary" }}>
-                          {message.sujet || message.titre || t("navbar.sansObjet")}
+                          {message.objet || message.sujet || message.titre || t("navbar.sansObjet")}
                         </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10.5 }}>
                           {message.date_envoi ? new Date(message.date_envoi).toLocaleString(locale) : ""}
@@ -644,6 +834,12 @@ export default function AppLayout() {
               }}
             />
             <Box
+              component="button"
+              type="button"
+              aria-label={t("navbar.ouvrirProfil")}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(ancrageProfil)}
+              aria-controls={ancrageProfil ? "menu-profil" : undefined}
               onClick={(e) => setAncrageProfil(e.currentTarget)}
               sx={{
                 display: "flex",
@@ -653,6 +849,8 @@ export default function AppLayout() {
                 py: 0.25,
                 borderRadius: 5,
                 cursor: "pointer",
+                color: "#fff",
+                font: "inherit",
                 border: "1px solid rgba(255,255,255,0.18)",
                 bgcolor: "rgba(255,255,255,0.06)",
                 transition: "background-color 0.2s, border-color 0.2s, transform 0.15s",
@@ -688,10 +886,11 @@ export default function AppLayout() {
               <KeyboardArrowDownIcon sx={{ display: { xs: "none", md: "block" }, fontSize: 14, color: "rgba(255,255,255,0.75)" }} />
             </Box>
             <Menu
+              id="menu-profil"
               anchorEl={ancrageProfil}
               open={Boolean(ancrageProfil)}
               onClose={() => setAncrageProfil(null)}
-              PaperProps={{ sx: { width: 300, overflow: "hidden" } }}
+              slotProps={{ paper: { sx: { width: 300, overflow: "hidden" } } }}
             >
               <Box
                 sx={{
@@ -713,6 +912,8 @@ export default function AppLayout() {
                     <IconButton
                       size="small"
                       onClick={gererChoixPhoto}
+                      aria-label={t("navbar.changerPhoto")}
+                      aria-busy={televersementPhoto}
                       disabled={televersementPhoto}
                       sx={{
                         position: "absolute", bottom: -2, right: -2, width: 24, height: 24,
@@ -744,10 +945,15 @@ export default function AppLayout() {
                   sx={{ bgcolor: couleurAvatar, color: "#fff", fontWeight: 500, mt: 0.75 }}
                 />
               </Box>
+              {erreurPhoto && (
+                <Alert severity="error" sx={{ mx: 1.5, mb: 1 }}>
+                  {erreurPhoto}
+                </Alert>
+              )}
               <Divider />
               <Box sx={{ px: 2.5, py: 1.5 }}>
                 <Stack spacing={1.1}>
-                  <Stack direction="row" spacing={1.25} alignItems="center">
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
                     <AccountCircleIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
@@ -756,7 +962,7 @@ export default function AppLayout() {
                       <Typography variant="body2" noWrap>{utilisateur?.username || "—"}</Typography>
                     </Box>
                   </Stack>
-                  <Stack direction="row" spacing={1.25} alignItems="center">
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
                     <AlternateEmailIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
@@ -765,7 +971,7 @@ export default function AppLayout() {
                       <Typography variant="body2" noWrap>{utilisateur?.email || "—"}</Typography>
                     </Box>
                   </Stack>
-                  <Stack direction="row" spacing={1.25} alignItems="center">
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
                     <BadgeIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
@@ -776,7 +982,7 @@ export default function AppLayout() {
                       </Typography>
                     </Box>
                   </Stack>
-                  <Stack direction="row" spacing={1.25} alignItems="center">
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: "center" }}>
                     <EventAvailableIcon fontSize="small" color="action" />
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
@@ -834,14 +1040,19 @@ export default function AppLayout() {
 
         <Box
           sx={{
-            display: "flex",
-            justifyContent: sidebarOuverte ? "flex-end" : "center",
-            px: sidebarOuverte ? 1 : 0.5,
+            display: { xs: "none", sm: "flex" },
+            justifyContent: sidebarAgrandie ? "flex-end" : "center",
+            px: sidebarAgrandie ? 1 : 0.5,
             pt: 0.5,
             pb: 0.75,
           }}
         >
           <Box
+            component="button"
+            type="button"
+            aria-label={t(sidebarAgrandie ? "navbar.reduireSidebar" : "navbar.developperSidebar")}
+            aria-expanded={sidebarAgrandie}
+            aria-controls="navigation-principale"
             onClick={basculerSidebar}
             sx={{
               width: 26,
@@ -852,6 +1063,7 @@ export default function AppLayout() {
               borderRadius: 1.25,
               cursor: "pointer",
               color: "text.secondary",
+              font: "inherit",
               border: "1px solid",
               borderColor: "divider",
               bgcolor: (theme) => alpha(theme.palette.primary.main, 0.04),
@@ -863,11 +1075,11 @@ export default function AppLayout() {
               },
             }}
           >
-            {sidebarOuverte ? <ChevronLeftIcon sx={{ fontSize: 18 }} /> : <MenuIcon sx={{ fontSize: 18 }} />}
+            {sidebarAgrandie ? <ChevronLeftIcon sx={{ fontSize: 18 }} /> : <MenuIcon sx={{ fontSize: 18 }} />}
           </Box>
         </Box>
 
-        <List sx={{ px: sidebarOuverte ? 0.6 : 0.4, py: 0.25, flex: 1, gap: 0 }}>
+        <List id="navigation-principale" sx={{ px: sidebarAgrandie ? 0.6 : 0.4, py: 0.25, flex: 1, gap: 0 }}>
           {menuVisible.map((item, index) => {
             const bouton = (
               <ListItemButton
@@ -875,14 +1087,15 @@ export default function AppLayout() {
                 component={NavLink}
                 to={item.to}
                 end={item.to === "/"}
+                aria-label={t(item.cle)}
                 sx={{
                   minHeight: 34,
                   py: 0.3,
                   mb: 0.6,
                   borderRadius: 1.25,
-                  justifyContent: sidebarOuverte ? "flex-start" : "center",
-                  px: sidebarOuverte ? 0.75 : 0.4,
-                  pr: sidebarOuverte ? 2.5 : 0.4,
+                  justifyContent: sidebarAgrandie ? "flex-start" : "center",
+                  px: sidebarAgrandie ? 0.75 : 0.4,
+                  pr: sidebarAgrandie ? 2.5 : 0.4,
                   gap: 0.5,
                   color: "text.secondary",
                   position: "relative",
@@ -900,7 +1113,7 @@ export default function AppLayout() {
                     fontWeight: 700,
                     boxShadow: (th) => `inset 3px 0 0 ${th.palette.primary.main}`,
                     "& .MuiListItemIcon-root": { color: "primary.main" },
-                    "&::after": sidebarOuverte
+                    "&::after": sidebarAgrandie
                       ? {
                           content: '""',
                           position: "absolute",
@@ -917,8 +1130,8 @@ export default function AppLayout() {
                   },
                   "& .MuiListItemText-root": {
                     margin: 0,
-                    pr: sidebarOuverte ? 2 : 0,
-                    maxWidth: sidebarOuverte ? "calc(100% - 12px)" : "100%",
+                    pr: sidebarAgrandie ? 2 : 0,
+                    maxWidth: sidebarAgrandie ? "calc(100% - 12px)" : "100%",
                   },
                 }}
               >
@@ -932,20 +1145,22 @@ export default function AppLayout() {
                 >
                   {item.icon}
                 </ListItemIcon>
-                {sidebarOuverte && (
+                {sidebarAgrandie && (
                   <ListItemText
                     primary={t(item.cle)}
-                    primaryTypographyProps={{
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      noWrap: true,
-                      lineHeight: 1.2,
+                    slotProps={{
+                      primary: {
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        noWrap: true,
+                        lineHeight: 1.2,
+                      },
                     }}
                   />
                 )}
               </ListItemButton>
             );
-            return sidebarOuverte ? (
+            return sidebarAgrandie ? (
               bouton
             ) : (
               <Tooltip key={item.to} title={t(item.cle)} placement="right">
@@ -957,18 +1172,18 @@ export default function AppLayout() {
 
         <Box
           sx={{
-            mx: sidebarOuverte ? 0.75 : 0.5,
+            mx: sidebarAgrandie ? 0.75 : 0.5,
             mb: 1,
             mt: 0.5,
-            p: sidebarOuverte ? 0.85 : 0.55,
+            p: sidebarAgrandie ? 0.85 : 0.55,
             borderRadius: 2,
             bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.12 : 0.06),
             border: "1px solid",
             borderColor: (theme) => alpha(theme.palette.primary.main, 0.14),
           }}
         >
-          {sidebarOuverte ? (
-            <Stack direction="row" alignItems="center" spacing={0.85}>
+          {sidebarAgrandie ? (
+            <Stack direction="row" spacing={0.85} sx={{ alignItems: "center" }}>
               <AvatarStatut
                 enLigne={estAuthentifie}
                 src={urlMedia(utilisateur?.photo)}
@@ -986,13 +1201,18 @@ export default function AppLayout() {
                 </Typography>
               </Box>
               <Tooltip title={t("navbar.deconnexion")}>
-                <IconButton size="small" onClick={demanderDeconnexion} sx={{ color: "error.main", p: 0.4 }}>
+                <IconButton
+                  size="small"
+                  onClick={demanderDeconnexion}
+                  aria-label={t("navbar.deconnexion")}
+                  sx={{ color: "error.main", p: 0.4 }}
+                >
                   <LogoutIcon sx={{ fontSize: 16 }} />
                 </IconButton>
               </Tooltip>
             </Stack>
           ) : (
-            <Stack alignItems="center" spacing={0.5}>
+            <Stack spacing={0.5} sx={{ alignItems: "center" }}>
               <Tooltip title={nomComplet(utilisateur)} placement="right">
                 <AvatarStatut
                   enLigne={estAuthentifie}
@@ -1004,7 +1224,12 @@ export default function AppLayout() {
                 </AvatarStatut>
               </Tooltip>
               <Tooltip title={t("navbar.deconnexion")} placement="right">
-                <IconButton size="small" onClick={demanderDeconnexion} sx={{ color: "error.main", p: 0.35 }}>
+                <IconButton
+                  size="small"
+                  onClick={demanderDeconnexion}
+                  aria-label={t("navbar.deconnexion")}
+                  sx={{ color: "error.main", p: 0.35 }}
+                >
                   <LogoutIcon sx={{ fontSize: 16 }} />
                 </IconButton>
               </Tooltip>
@@ -1074,8 +1299,11 @@ export default function AppLayout() {
         icone={<DeleteSweepIcon />}
         couleur="error"
         texteConfirmer={t("deconnexion.toutEffacer")}
+        enCours={effacementNotificationsEnCours}
         onConfirmer={gererViderNotifications}
-        onAnnuler={() => setConfirmationViderNotifs(false)}
+        onAnnuler={() => {
+          if (!verrouNotification.current) setConfirmationViderNotifs(false);
+        }}
       />
 
       <Dialog

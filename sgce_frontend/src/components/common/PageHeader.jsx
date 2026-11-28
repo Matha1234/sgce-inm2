@@ -43,12 +43,10 @@ export default function PageHeader({ icone, titre, sousTitre, action, couleur = 
   return (
     <Stack
       direction="row"
-      alignItems="center"
-      justifyContent={centre ? "center" : "space-between"}
       spacing={2}
-      sx={{ mb: 3, flexWrap: "wrap", gap: 2, position: "relative" }}
+      sx={{ mb: 3, alignItems: "center", justifyContent: centre ? "center" : "space-between", flexWrap: "wrap", gap: 2, position: "relative" }}
     >
-      <Stack direction="row" alignItems="center" spacing={1.5} sx={{ minWidth: 0 }}>
+      <Stack direction="row" spacing={1.5} sx={{ minWidth: 0, alignItems: "center" }}>
         {pastille ? (
           <PastilleIcone icone={icone} couleur={couleur} taille={taillePastille} />
         ) : (

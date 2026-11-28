@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, CircularProgress, MenuItem, Paper, Stack,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
@@ -17,11 +17,15 @@ import { useLangue } from "../i18n/LangueProvider";
 import { formaterNombre, VALEUR_VIDE } from "../i18n/formatters";
 import PageHeader from "../components/common/PageHeader";
 import SearchField from "../components/common/SearchField";
-import EnTeteTriable, { STYLE_EN_TETE } from "../components/common/EnTeteTriable";
+import EnTeteTriable from "../components/common/EnTeteTriable";
+import { STYLE_EN_TETE } from "../utils/stylesTableau";
 import PaginationBar from "../components/common/PaginationBar";
 import BoutonExport from "../components/common/BoutonExport";
+import ConfirmDialog from "../components/common/ConfirmDialog";
+import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
 import { useTriTableau } from "../utils/tri";
 import { useHauteurCinqLignes } from "../utils/tableau";
+import { estAdmin as roleEstAdmin } from "../utils/permissions";
 
 function normaliser(donnees) {
   return Array.isArray(donnees) ? donnees : donnees?.results || [];
@@ -55,10 +59,11 @@ export default function EstimationsListPage() {
   const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
-  const estAdmin = utilisateur?.role === "ADMIN";
+  const estAdmin = roleEstAdmin(utilisateur);
   const [estimations, setEstimations] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState("");
+  const [erreurExport, setErreurExport] = useState("");
   const [recherche, setRecherche] = useState("");
   const [filtreMethode, setFiltreMethode] = useState("");
   const [page, setPage] = useState(0);
@@ -71,67 +76,118 @@ export default function EstimationsListPage() {
   const [simulation, setSimulation] = useState({ type_document: "AUTRE", quantite: "100", atelier: "SPA" });
   const [resultatSimulation, setResultatSimulation] = useState(null);
   const [erreurSimulation, setErreurSimulation] = useState("");
+  const [erreursSimulation, setErreursSimulation] = useState({});
   const [enCoursSimulation, setEnCoursSimulation] = useState(false);
 
   const [resultatReentrainement, setResultatReentrainement] = useState(null);
   const [erreurReentrainement, setErreurReentrainement] = useState("");
   const [enCoursReentrainement, setEnCoursReentrainement] = useState(false);
+  const [confirmationReentrainement, setConfirmationReentrainement] = useState(false);
+
+  const demandeListe = useRef(0);
+  const verrouSimulation = useRef(false);
+  const verrouReentrainement = useRef(false);
+
+  const charger = useCallback(() => {
+    const demande = ++demandeListe.current;
+    setChargement(true);
+    setErreur("");
+    const params = {};
+    if (filtreMethode) params.methode = filtreMethode;
+    return listerEstimations(params)
+      .then((d) => {
+        if (demande === demandeListe.current) setEstimations(normaliser(d));
+      })
+      .catch((err) => {
+        if (demande === demandeListe.current) {
+          setErreur(messageErreurApi(err, t, { repli: t("estimations.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (demande === demandeListe.current) setChargement(false);
+      });
+  }, [filtreMethode, t]);
+
+  useEffect(() => {
+    let actif = true;
+    const demande = ++demandeListe.current;
+    const params = {};
+    if (filtreMethode) params.methode = filtreMethode;
+    listerEstimations(params)
+      .then((d) => {
+        if (actif && demande === demandeListe.current) setEstimations(normaliser(d));
+      })
+      .catch((err) => {
+        if (actif && demande === demandeListe.current) {
+          setErreur(messageErreurApi(err, t, { repli: t("estimations.erreurChargement") }));
+        }
+      })
+      .finally(() => {
+        if (actif && demande === demandeListe.current) setChargement(false);
+      });
+    return () => {
+      actif = false;
+      if (demande === demandeListe.current) demandeListe.current += 1;
+    };
+  }, [filtreMethode, t]);
 
   const gererEstimationVolée = async (evenement) => {
     evenement.preventDefault();
-    if (!simulation.quantite || Number(simulation.quantite) < 1) {
-      setErreurSimulation(t("estimations.simulation.erreurQuantite"));
+    if (verrouSimulation.current) return;
+    const quantite = Number(simulation.quantite);
+    if (!simulation.quantite || !Number.isInteger(quantite) || quantite < 1) {
+      setErreursSimulation({ quantite: t("estimations.simulation.erreurQuantiteEntiere") });
+      setErreurSimulation("");
       return;
     }
     setErreurSimulation("");
+    setErreursSimulation({});
     setResultatSimulation(null);
+    verrouSimulation.current = true;
     setEnCoursSimulation(true);
     try {
       const r = await estimerCout({
         type_document: simulation.type_document,
-        quantite: Number(simulation.quantite),
+        quantite,
         atelier: simulation.atelier,
       });
       setResultatSimulation(r);
-    } catch {
-      setErreurSimulation(t("estimations.simulation.erreur"));
+    } catch (err) {
+      const champs = erreursParChamp(err);
+      setErreursSimulation(champs);
+      setErreurSimulation(champs._global || messageErreurApi(err, t, {
+        repli: t("estimations.simulation.erreur"),
+        inclurePremierChamp: true,
+      }));
     } finally {
+      verrouSimulation.current = false;
       setEnCoursSimulation(false);
     }
   };
 
   const gererReentrainement = async () => {
+    if (verrouReentrainement.current) return;
+    setConfirmationReentrainement(false);
     setErreurReentrainement("");
     setResultatReentrainement(null);
+    verrouReentrainement.current = true;
     setEnCoursReentrainement(true);
     try {
       const r = await entrainerModele();
       setResultatReentrainement(r);
       if (r.entraine) {
         afficherSucces(t("estimations.reentrainement.succes", { n: r.nb_exemples }));
-        charger();
+        await charger();
       }
-    } catch {
-      setErreurReentrainement(t("estimations.reentrainement.erreur"));
+    } catch (err) {
+      setErreurReentrainement(messageErreurApi(err, t, {
+        repli: t("estimations.reentrainement.erreur"),
+      }));
     } finally {
+      verrouReentrainement.current = false;
       setEnCoursReentrainement(false);
     }
   };
-
-  const charger = () => {
-    setChargement(true);
-    setErreur("");
-    const params = {};
-    if (filtreMethode) params.methode = filtreMethode;
-    listerEstimations(params)
-      .then((d) => setEstimations(normaliser(d)))
-      .catch(() => setErreur(t("estimations.erreurChargement")))
-      .finally(() => setChargement(false));
-  };
-
-  useEffect(() => {
-    charger();
-  }, [filtreMethode]);
 
   const estimationsFiltrees = useMemo(() => {
     const q = recherche.trim().toLowerCase();
@@ -173,27 +229,39 @@ export default function EstimationsListPage() {
       />
 
       {erreur && (
-        <Alert severity="error" sx={{ mb: 2 }}>
+        <Alert
+          severity="error"
+          sx={{ mb: 2 }}
+          action={<Button color="inherit" size="small" onClick={charger} disabled={chargement}>{t("commun.reessayer")}</Button>}
+        >
           {erreur}
+        </Alert>
+      )}
+      {erreurExport && (
+        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErreurExport("")}>
+          {erreurExport}
         </Alert>
       )}
 
       {/* P3.7 : estimation à la volée + réentraînement (Admin). */}
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ mb: 2 }} alignItems="stretch">
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ mb: 2, alignItems: "stretch" }}>
         <Paper variant="outlined" component="form" onSubmit={gererEstimationVolée} sx={{ flex: 2, borderRadius: 2, p: 2 }}>
-          <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+          <Stack direction="row" spacing={1} sx={{ mb: 1.5, alignItems: "center" }}>
             <CalculateOutlinedIcon fontSize="small" color="primary" />
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               {t("estimations.simulation.titre")}
             </Typography>
           </Stack>
-          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems="center">
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ alignItems: "center" }}>
             <TextField
               select
               size="small"
               label={t("commandes.form.typeDocument")}
               value={simulation.type_document}
               onChange={(e) => setSimulation((s) => ({ ...s, type_document: e.target.value }))}
+              disabled={enCoursSimulation}
+              error={Boolean(erreursSimulation.type_document)}
+              helperText={erreursSimulation.type_document}
               sx={{ minWidth: 200, flex: 2 }}
             >
               {[
@@ -209,7 +277,10 @@ export default function EstimationsListPage() {
               label={t("commandes.form.quantite")}
               value={simulation.quantite}
               onChange={(e) => setSimulation((s) => ({ ...s, quantite: e.target.value }))}
-              slotProps={{ htmlInput: { min: 1 } }}
+              disabled={enCoursSimulation}
+              error={Boolean(erreursSimulation.quantite)}
+              helperText={erreursSimulation.quantite}
+              slotProps={{ htmlInput: { min: 1, step: 1 } }}
               sx={{ width: { xs: "100%", sm: 120 } }}
             />
             <TextField
@@ -218,6 +289,9 @@ export default function EstimationsListPage() {
               label={t("commandes.form.atelierPrevisionnel")}
               value={simulation.atelier}
               onChange={(e) => setSimulation((s) => ({ ...s, atelier: e.target.value }))}
+              disabled={enCoursSimulation}
+              error={Boolean(erreursSimulation.atelier)}
+              helperText={erreursSimulation.atelier}
               sx={{ minWidth: 110 }}
             >
               {["SPA", "SPB"].map((code) => (
@@ -229,6 +303,7 @@ export default function EstimationsListPage() {
               variant="contained"
               size="small"
               disabled={enCoursSimulation}
+              startIcon={enCoursSimulation ? <CircularProgress size={14} color="inherit" /> : undefined}
               sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
             >
               {t("estimations.simulation.bouton")}
@@ -241,11 +316,11 @@ export default function EstimationsListPage() {
             <Stack
               direction="row"
               spacing={2}
-              flexWrap="useFlexGap"
               useFlexGap
               sx={{
                 mt: 1.5, p: 1.25, borderRadius: 1,
                 bgcolor: (th) => th.palette.action.hover,
+                flexWrap: "wrap",
               }}
             >
               <Box>
@@ -287,7 +362,7 @@ export default function EstimationsListPage() {
 
         {estAdmin && (
           <Paper variant="outlined" sx={{ flex: 1, borderRadius: 2, p: 2 }}>
-            <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
+            <Stack direction="row" spacing={1} sx={{ mb: 1.5, alignItems: "center" }}>
               <ModelTrainingIcon fontSize="small" color="secondary" />
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                 {t("estimations.reentrainement.titre")}
@@ -298,7 +373,7 @@ export default function EstimationsListPage() {
               size="small"
               color="secondary"
               disabled={enCoursReentrainement}
-              onClick={gererReentrainement}
+              onClick={() => setConfirmationReentrainement(true)}
               startIcon={enCoursReentrainement ? <CircularProgress size={14} /> : undefined}
             >
               {t("estimations.reentrainement.bouton")}
@@ -326,8 +401,7 @@ export default function EstimationsListPage() {
       <Stack
         direction={{ xs: "column", sm: "row" }}
         spacing={1.5}
-        alignItems="center"
-        sx={{ mb: 2, justifyContent: "space-between" }}
+        sx={{ mb: 2, alignItems: "center", justifyContent: "space-between" }}
       >
         <SearchField
           valeur={recherche}
@@ -358,34 +432,14 @@ export default function EstimationsListPage() {
           libelle={t("commun.exporter")}
           taille="small"
           surPdf={async () => {
-            const e = await import("../utils/exportateur");
-            await e.exporterPDF({
-              fichier: `Estimations_IA_${Date.now()}.pdf`,
-              titre: t("estimations.export.titre"),
-              sousTitre: filtreMethode
-                ? t("estimations.export.sousTitreMethode", { methode: tRef("methodesEstimation", filtreMethode, LIBELLES_METHODE) })
-                : "",
-              meta: e.metaEdition(estimationsFiltrees.length, t("estimations.export.document"), t, locale),
-              colonnes: [
-                e.colonnePerso(t("estimations.colonnes.id"), (r) => r.id),
-                e.colonnePerso(t("estimations.colonnes.commande"), (r) => r.commande_numero || r.commande_id),
-                e.colonnePerso(t("estimations.colonnes.devis"), (r) => r.devis_id || r.devis),
-                e.colonnePerso(t("estimations.colonnes.prixPredit"), (r) => formaterMontant(r.prix_predit, locale), "right"),
-                e.colonnePerso(t("estimations.colonnes.dureeJ"), (r) => r.duree_predite),
-                e.colonnePerso(t("estimations.colonnes.methode"), (r) => tRef("methodesEstimation", r.methode, LIBELLES_METHODE) || r.version_modele),
-                e.colonnePerso(t("estimations.colonnes.scorePct"), (r) => r.score_confiance ?? VALEUR_VIDE),
-                e.colonnePerso(t("estimations.colonnes.date"), (r) => formaterDateHeureEstimation(r.date_estimation, locale)),
-              ],
-              lignes: estimationsFiltrees,
-            });
-          }}
-          surExcel={async () => {
-            const e = await import("../utils/exportateur");
-            await e.exporterExcel({
-              fichier: `Estimations_IA_${Date.now()}.xlsx`,
-              feuilles: [{
-                nom: t("estimations.export.feuille"),
+            try {
+              const e = await import("../utils/exportateur");
+              await e.exporterPDF({
+                fichier: `Estimations_IA_${Date.now()}.pdf`,
                 titre: t("estimations.export.titre"),
+                sousTitre: filtreMethode
+                  ? t("estimations.export.sousTitreMethode", { methode: tRef("methodesEstimation", filtreMethode, LIBELLES_METHODE) })
+                  : "",
                 meta: e.metaEdition(estimationsFiltrees.length, t("estimations.export.document"), t, locale),
                 colonnes: [
                   e.colonnePerso(t("estimations.colonnes.id"), (r) => r.id),
@@ -398,9 +452,38 @@ export default function EstimationsListPage() {
                   e.colonnePerso(t("estimations.colonnes.date"), (r) => formaterDateHeureEstimation(r.date_estimation, locale)),
                 ],
                 lignes: estimationsFiltrees,
-              }],
-            });
+              });
+            } catch {
+              setErreurExport(t("estimations.export.erreurPdf"));
+            }
           }}
+          surExcel={async () => {
+            try {
+              const e = await import("../utils/exportateur");
+              await e.exporterExcel({
+                fichier: `Estimations_IA_${Date.now()}.xlsx`,
+                feuilles: [{
+                  nom: t("estimations.export.feuille"),
+                  titre: t("estimations.export.titre"),
+                  meta: e.metaEdition(estimationsFiltrees.length, t("estimations.export.document"), t, locale),
+                  colonnes: [
+                    e.colonnePerso(t("estimations.colonnes.id"), (r) => r.id),
+                    e.colonnePerso(t("estimations.colonnes.commande"), (r) => r.commande_numero || r.commande_id),
+                    e.colonnePerso(t("estimations.colonnes.devis"), (r) => r.devis_id || r.devis),
+                    e.colonnePerso(t("estimations.colonnes.prixPredit"), (r) => formaterMontant(r.prix_predit, locale), "right"),
+                    e.colonnePerso(t("estimations.colonnes.dureeJ"), (r) => r.duree_predite),
+                    e.colonnePerso(t("estimations.colonnes.methode"), (r) => tRef("methodesEstimation", r.methode, LIBELLES_METHODE) || r.version_modele),
+                    e.colonnePerso(t("estimations.colonnes.scorePct"), (r) => r.score_confiance ?? VALEUR_VIDE),
+                    e.colonnePerso(t("estimations.colonnes.date"), (r) => formaterDateHeureEstimation(r.date_estimation, locale)),
+                  ],
+                  lignes: estimationsFiltrees,
+                }],
+              });
+            } catch {
+              setErreurExport(t("estimations.export.erreurExcel"));
+            }
+          }}
+          desactive={chargement || estimationsFiltrees.length === 0}
         />
       </Stack>
 
@@ -408,7 +491,7 @@ export default function EstimationsListPage() {
         <Box sx={{ display: "flex", justifyContent: "center", mt: 4 }}>
           <CircularProgress />
         </Box>
-      ) : (
+      ) : erreur && estimations.length === 0 ? null : (
         <Paper variant="outlined" sx={{ borderRadius: 2, overflow: "hidden" }}>
           <TableContainer ref={refCadre} sx={{ maxHeight: hauteurCadre ?? 320, overflow: "auto" }}>
             <Table stickyHeader size="small">
@@ -521,7 +604,7 @@ export default function EstimationsListPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-                {pageData.length === 0 && (
+                {pageData.length === 0 && !erreur && (
                   <TableRow>
                     <TableCell colSpan={9} align="center" sx={{ py: 5, color: "text.secondary" }}>
                       {recherche || filtreMethode
@@ -547,6 +630,18 @@ export default function EstimationsListPage() {
           )}
         </Paper>
       )}
+
+      <ConfirmDialog
+        ouvert={confirmationReentrainement}
+        titre={t("estimations.reentrainement.confirmerTitre")}
+        message={t("estimations.reentrainement.confirmerMessage")}
+        icone={<ModelTrainingIcon sx={{ fontSize: 24 }} />}
+        couleur="warning"
+        texteConfirmer={t("estimations.reentrainement.bouton")}
+        enCours={enCoursReentrainement}
+        onConfirmer={gererReentrainement}
+        onAnnuler={() => !enCoursReentrainement && setConfirmationReentrainement(false)}
+      />
     </Box>
   );
 }

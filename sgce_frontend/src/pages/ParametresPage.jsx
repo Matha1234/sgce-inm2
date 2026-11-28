@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider,
   Grid, IconButton, InputAdornment, Stack, Tab, Tabs, TextField, Tooltip, Typography,
@@ -49,7 +49,7 @@ function formaterDateHeure(valeur, loc) {
 function EnTeteSection({ icone, titre, description }) {
   return (
     <Box sx={{ mb: 2.5 }}>
-      <Stack direction="row" alignItems="center" spacing={1.25} sx={{ mb: 0.5 }}>
+      <Stack direction="row" spacing={1.25} sx={{ mb: 0.5, alignItems: "center" }}>
         {icone}
         <Typography variant="h6" sx={{ fontWeight: 700 }}>
           {titre}
@@ -87,6 +87,9 @@ export default function ParametresPage() {
   const [voirConfirmation, setVoirConfirmation] = useState(false);
   const [enregistrementMdp, setEnregistrementMdp] = useState(false);
   const [messageMdp, setMessageMdp] = useState(null);
+  const verrouProfil = useRef(false);
+  const verrouPhoto = useRef(false);
+  const verrouMotDePasse = useRef(false);
 
   const couleurAvatar = COULEURS_ROLES[utilisateur?.role] || "#455A64";
 
@@ -114,6 +117,8 @@ export default function ParametresPage() {
 
   const gererEnregistrementProfil = async (evenement) => {
     evenement.preventDefault();
+    if (verrouProfil.current) return;
+    verrouProfil.current = true;
     setEnregistrementProfil(true);
     setMessageProfil(null);
     try {
@@ -131,6 +136,7 @@ export default function ParametresPage() {
         texte: t("parametres.profilErreur"),
       });
     } finally {
+      verrouProfil.current = false;
       setEnregistrementProfil(false);
     }
   };
@@ -138,7 +144,8 @@ export default function ParametresPage() {
   const gererChangementPhoto = async (evenement) => {
     const fichier = evenement.target.files?.[0];
     evenement.target.value = "";
-    if (!fichier) return;
+    if (!fichier || verrouPhoto.current) return;
+    verrouPhoto.current = true;
     setTeleversementPhoto(true);
     setMessageProfil(null);
     try {
@@ -148,12 +155,14 @@ export default function ParametresPage() {
     } catch {
       setMessageProfil({ type: "error", texte: t("parametres.photoErreur") });
     } finally {
+      verrouPhoto.current = false;
       setTeleversementPhoto(false);
     }
   };
 
   const gererChangementMotDePasse = async (evenement) => {
     evenement.preventDefault();
+    if (verrouMotDePasse.current) return;
     setMessageMdp(null);
     if (nouveauMotDePasse !== confirmationMotDePasse) {
       setMessageMdp({
@@ -162,6 +171,7 @@ export default function ParametresPage() {
       });
       return;
     }
+    verrouMotDePasse.current = true;
     setEnregistrementMdp(true);
     try {
       await changerMotDePasse({
@@ -182,6 +192,7 @@ export default function ParametresPage() {
         texte: Array.isArray(detail) ? detail[0] : detail,
       });
     } finally {
+      verrouMotDePasse.current = false;
       setEnregistrementMdp(false);
     }
   };
@@ -222,6 +233,7 @@ export default function ParametresPage() {
                 <Tooltip title={t("parametres.changerPhoto")}>
                   <IconButton
                     component="label"
+                    aria-label={t("parametres.changerPhoto")}
                     disabled={televersementPhoto}
                     sx={{
                       position: "absolute",
@@ -262,47 +274,47 @@ export default function ParametresPage() {
               <Divider sx={{ my: 2.5 }} />
 
               <Stack spacing={1.5} sx={{ textAlign: "left" }}>
-                <Stack direction="row" spacing={1.5} alignItems="center">
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                   <BadgeOutlinedIcon fontSize="small" color="action" />
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                      Identifiant
+                      {t("parametres.identifiant")}
                     </Typography>
                     <Typography variant="body2" noWrap>@{utilisateur?.username || "—"}</Typography>
                   </Box>
                 </Stack>
-                <Stack direction="row" spacing={1.5} alignItems="center">
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                   <PersonOutlineIcon fontSize="small" color="action" />
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                      Email
+                      {t("parametres.email")}
                     </Typography>
                     <Typography variant="body2" noWrap>{utilisateur?.email || "—"}</Typography>
                   </Box>
                 </Stack>
-                <Stack direction="row" spacing={1.5} alignItems="center">
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                   <PhoneOutlinedIcon fontSize="small" color="action" />
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                      Téléphone
+                      {t("parametres.telephone")}
                     </Typography>
                     <Typography variant="body2" noWrap>{utilisateur?.telephone || "—"}</Typography>
                   </Box>
                 </Stack>
-                <Stack direction="row" spacing={1.5} alignItems="center">
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                   <EventAvailableIcon fontSize="small" color="action" />
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                      Membre depuis
+                      {t("utilisateurs.membreDepuis")}
                     </Typography>
                     <Typography variant="body2" noWrap>{formaterDate(utilisateur?.date_joined, locale)}</Typography>
                   </Box>
                 </Stack>
-                <Stack direction="row" spacing={1.5} alignItems="center">
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}>
                   <EventAvailableIcon fontSize="small" color="action" />
                   <Box sx={{ minWidth: 0 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block", lineHeight: 1.2 }}>
-                      Dernière connexion
+                      {t("utilisateurs.derniereConnexion")}
                     </Typography>
                     <Typography variant="body2" noWrap>{formaterDateHeure(utilisateur?.last_login, locale)}</Typography>
                   </Box>
@@ -464,6 +476,8 @@ export default function ParametresPage() {
                                 <IconButton
                                   type="button"
                                   size="small"
+                                  aria-label={voirAncien ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                                  aria-pressed={voirAncien}
                                   onClick={() => setVoirAncien((v) => !v)}
                                   edge="end"
                                 >
@@ -502,6 +516,8 @@ export default function ParametresPage() {
                                 <IconButton
                                   type="button"
                                   size="small"
+                                  aria-label={voirNouveau ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                                  aria-pressed={voirNouveau}
                                   onClick={() => setVoirNouveau((v) => !v)}
                                   edge="end"
                                 >
@@ -534,6 +550,8 @@ export default function ParametresPage() {
                                 <IconButton
                                   type="button"
                                   size="small"
+                                  aria-label={voirConfirmation ? t("parametres.masquerMotDePasse") : t("parametres.afficherMotDePasse")}
+                                  aria-pressed={voirConfirmation}
                                   onClick={() => setVoirConfirmation((v) => !v)}
                                   edge="end"
                                 >

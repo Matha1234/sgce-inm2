@@ -111,7 +111,7 @@ class OrganismeClientSerializer(serializers.ModelSerializer):
         """Normalisation centralisee (services.normaliser_nif_stat) appliquee
         avant toute comparaison et tout enregistrement, donc identique pour
         les creations, les modifications et les recherches."""
-        return normaliser_nif_stat(valeur)
+        return normaliser_nif_stat(valeur) or None
 
     def validate(self, attrs):
         """Dédoublonnage : une meme valeur normalisee de NIF/STAT ne peut pas
@@ -207,9 +207,9 @@ class ClientSerializer(serializers.ModelSerializer):
         paire (organisme, nif_stat) derrière une non_field_errors générique,
         alors que la règle réelle est *conditionnelle* (unicité seulement
         quand le NIF est renseigné), *scopée* à l'organisme et passe par la
-        normalisation du Module 10. Cette unicité est donc portée par
-        validate() seul (comparaison normalisée + proposition du client
-        existant), comme pour OrganismeClientSerializer (spec §6, §8)."""
+        normalisation du Module 10. L'absence est stockée NULL et la contrainte
+        inconditionnelle protège les valeurs renseignées ; validate() fournit
+        en plus le message normalisé et la proposition du client existant."""
         return []
 
     def validate_organisme(self, valeur):
@@ -218,7 +218,7 @@ class ClientSerializer(serializers.ModelSerializer):
         return valeur
 
     def validate_nif_stat(self, valeur):
-        return normaliser_nif_stat(valeur)
+        return normaliser_nif_stat(valeur) or None
 
     def validate(self, attrs):
         nif_stat = attrs.get("nif_stat") or ""
@@ -980,6 +980,10 @@ class EtapeProductionSerializer(serializers.ModelSerializer):
         # d'un autre atelier en devinant son identifiant : on verrouille ici le
         # rattachement a l'atelier dont il a la charge.
         dossier = attrs.get("dossier") or getattr(self.instance, "dossier", None)
+        if dossier and dossier.statut_production == DossierFabrication.Statut.TERMINE:
+            raise serializers.ValidationError({
+                "dossier": "Le dossier est clôturé : ses étapes ne peuvent plus être ajoutées ni modifiées."
+            })
         request = self.context.get("request")
         if request is not None and not atelier_accessible_pour_ecriture(request, dossier):
             raise serializers.ValidationError(

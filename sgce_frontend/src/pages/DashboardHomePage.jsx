@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Box, Button, Card, CardContent, CircularProgress, Grid,
-  IconButton, Paper, Stack, Tab, Tabs, Tooltip as TooltipMui, Typography, keyframes,
+  IconButton, LinearProgress, Paper, Stack, Tab, Tabs, Tooltip as TooltipMui, Typography, keyframes,
 } from "@mui/material";
 import DashboardIcon from "@mui/icons-material/Dashboard";
 import AssignmentIcon from "@mui/icons-material/Assignment";
@@ -27,6 +27,15 @@ import {
   LIBELLES_STATUT_PRODUCTION,
 } from "../constants/roles";
 import BoutonExport from "../components/common/BoutonExport";
+import {
+  aLeRole,
+  estAdmin,
+  peutLireReference,
+  ROLES,
+  ROLES_RENTABILITE,
+  ROLES_STOCK,
+} from "../utils/permissions";
+import { messageErreurApi } from "../utils/erreursApi";
 import {
   CarteDonutLegende,
   CarteComparaisonBarres,
@@ -63,6 +72,24 @@ const CLES_MOIS = [
 ];
 const normaliser = (d) => (Array.isArray(d) ? d : d?.results || []);
 
+function AlerteSection({ message, onRetry, disabled = false }) {
+  const { t } = useLangue();
+  if (!message) return null;
+  return (
+    <Alert
+      severity="error"
+      sx={{ my: 1.25 }}
+      action={
+        <Button color="inherit" size="small" onClick={onRetry} disabled={disabled}>
+          {t("commun.reessayer")}
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
+  );
+}
+
 function disponibleArticle(a) {
   if (a.quantite_disponible != null && a.quantite_disponible !== "") {
     return Number(a.quantite_disponible);
@@ -78,15 +105,28 @@ function estEnAlerte(a) {
 function CarteIndicateur({ titre, valeur, sousTitre, couleur, icone, onClick }) {
   return (
     <Card
+      component={onClick ? "button" : "div"}
+      type={onClick ? "button" : undefined}
       onClick={onClick}
+      aria-label={onClick ? `${titre} : ${valeur}. ${sousTitre}` : undefined}
       sx={{
         ...CARD_BASE,
         minHeight: 128,
+        width: "100%",
         display: "flex",
         flexDirection: "column",
         cursor: onClick ? "pointer" : "default",
+        textAlign: "left",
+        font: "inherit",
+        color: "inherit",
+        appearance: "none",
         overflow: "hidden",
         position: "relative",
+        "&:focus-visible": onClick ? {
+          outline: "2px solid",
+          outlineColor: "primary.main",
+          outlineOffset: 2,
+        } : {},
         "&::before": {
           content: '""',
           position: "absolute",
@@ -143,7 +183,7 @@ function Panneau({ titre, sousTitre, children, action }) {
         px: 1.75, py: 1.15, bgcolor: "action.hover",
         borderBottom: "1px solid", borderColor: "divider", flexShrink: 0,
       }}>
-        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1.25}>
+        <Stack direction="row" spacing={1.25} sx={{ justifyContent: "space-between", alignItems: "center" }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 750, fontSize: 13.5, lineHeight: 1.3 }}>
               {titre}
@@ -169,7 +209,7 @@ function Panneau({ titre, sousTitre, children, action }) {
 
 function MiniStatut({ label, value, couleur }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={1.25} sx={{ py: 0.5 }}>
+    <Stack direction="row" spacing={1.25} sx={{ py: 0.5, alignItems: "center" }}>
       <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: couleur, flexShrink: 0 }} />
       <Typography variant="body2" sx={{ flex: 1, fontSize: 13 }}>{label}</Typography>
       <Typography variant="body2" sx={{ fontWeight: 750, fontSize: 13 }}>{value}</Typography>
@@ -192,10 +232,16 @@ export default function DashboardHomePage() {
   const { utilisateur } = useSelector((s) => s.auth);
   const mode = useSelector((s) => s.theme.mode);
   const role = utilisateur?.role;
+  const roleLibelle = role && Object.values(ROLES).includes(role)
+    ? t(`roles.${role}`)
+    : t("dashboard.utilisateur");
   const navigate = useNavigate();
   const [chargement, setChargement] = useState(true);
   const [actualisation, setActualisation] = useState(false);
-  const [erreur, setErreur] = useState("");
+  const [erreursChargement, setErreursChargement] = useState({
+    commandes: "", dossiers: "", ateliers: "", articles: "", rentabilite: "", catalogue: "",
+  });
+  const [sectionsEnChargement, setSectionsEnChargement] = useState({});
   const [commandes, setCommandes] = useState([]);
   const [dossiers, setDossiers] = useState([]);
   const [articles, setArticles] = useState([]);
@@ -205,46 +251,97 @@ export default function DashboardHomePage() {
   const [derniereMiseAJour, setDerniereMiseAJour] = useState(null);
   const [onglet, setOnglet] = useState("synthese");
 
-  const peutCommandes = role === "ADMIN" || role === "AGENT_SDO";
-  const peutProduction = role === "ADMIN" || role === "CHEF_ATELIER" || role === "AGENT_SDO";
-  const peutStock = role === "ADMIN" || role === "MAGASINIER";
-  const peutRentabilite = role === "ADMIN" || role === "AGENT_SDO";
-  const peutCatalogue = role === "ADMIN";
+  const traductionRef = useRef(t);
+  const requeteChargementRef = useRef(0);
+  const chargementEnCoursRef = useRef(false);
+  const tableauBordChargeRef = useRef(false);
+  const compteurExportRef = useRef(0);
 
-  const charger = useCallback(async (refresh = false) => {
-    if (!role) return;
-    refresh ? setActualisation(true) : setChargement(true);
-    setErreur("");
+  useEffect(() => {
+    traductionRef.current = t;
+  }, [t]);
+
+  // Commandes, ateliers et dossiers sont lisibles par tout profil authentifié
+  // côté backend. Le tableau de bord ne doit donc pas les masquer au Magasinier.
+  const peutCommandes = peutLireReference(utilisateur);
+  const peutProduction = peutLireReference(utilisateur);
+  const peutStock = aLeRole(utilisateur, ROLES_STOCK);
+  // Le backend autorise la lecture de la rentabilité aux Chefs d'atelier
+  // (IsConsultControle) : le tableau de bord s'aligne sur cette règle.
+  const peutRentabilite = aLeRole(utilisateur, ROLES_RENTABILITE);
+  const peutCatalogue = estAdmin(utilisateur);
+
+  const charger = useCallback(async (refresh = false, sections = null) => {
+    if (!role || chargementEnCoursRef.current) return;
+    const cibles = sections || ["commandes", "dossiers", "ateliers", "articles", "rentabilite", "catalogue"];
+    const generation = ++requeteChargementRef.current;
+    chargementEnCoursRef.current = true;
+    if (refresh || tableauBordChargeRef.current) setActualisation(true);
+    else setChargement(true);
+    setSectionsEnChargement((precedent) => ({
+      ...precedent,
+      ...Object.fromEntries(cibles.map((cle) => [cle, true])),
+    }));
+      // On conserve l'erreur précédente pendant la nouvelle tentative : les
+      // indicateurs concernés restent masqués au lieu d'afficher des zéros
+      // provisoires qui seraient assimilés à des données valides.
+    const taches = [];
+    const ajouter = (cle, autorise, requete, appliquer) => {
+      if (!autorise || !cibles.includes(cle)) return;
+      taches.push((async () => {
+        try {
+          const donnees = await requete();
+          if (generation === requeteChargementRef.current) appliquer(donnees);
+          return { cle, message: "" };
+        } catch (err) {
+          if (generation !== requeteChargementRef.current) return null;
+          return {
+            cle,
+            message: messageErreurApi(err, traductionRef.current, {
+              repli: traductionRef.current(`dashboard.erreurs.${cle}`),
+            }),
+          };
+        }
+      })());
+    };
+
+    ajouter("commandes", peutCommandes, listerCommandes, (d) => setCommandes(normaliser(d)));
+    ajouter("dossiers", peutProduction, listerDossiers, (d) => setDossiers(normaliser(d)));
+    ajouter("ateliers", peutProduction, listerAteliers, (d) => setAteliers(normaliser(d)));
+    ajouter("articles", peutStock, listerArticles, (d) => setArticles(normaliser(d)));
+    ajouter("rentabilite", peutRentabilite, recupererTableauBordRentabilite, setRentabilite);
+    ajouter("catalogue", peutCatalogue, listerComposantsAReviser, setComposantsAReviser);
+
     try {
-      const taches = [];
-      if (peutCommandes) {
-        taches.push(listerCommandes().then((d) => setCommandes(normaliser(d))));
-      }
-      if (peutProduction) {
-        taches.push(listerDossiers().then((d) => setDossiers(normaliser(d))));
-        taches.push(listerAteliers().then((d) => setAteliers(normaliser(d))));
-      }
-      if (peutStock) {
-        taches.push(listerArticles().then((d) => setArticles(normaliser(d))));
-      }
-      // Rentabilité : Admin + Agent SDO (pas seulement Admin)
-      if (peutRentabilite) {
-        taches.push(recupererTableauBordRentabilite().then(setRentabilite).catch(() => setRentabilite(null)));
-      }
-      if (peutCatalogue) {
-        taches.push(listerComposantsAReviser().then(setComposantsAReviser).catch(() => setComposantsAReviser([])));
-      }
-      await Promise.all(taches);
-      setDerniereMiseAJour(new Date());
-    } catch {
-      setErreur(t("dashboard.chargementErreur"));
+      const resultats = (await Promise.all(taches)).filter(Boolean);
+      if (generation !== requeteChargementRef.current) return;
+      setErreursChargement((precedent) => {
+        const suivant = { ...precedent };
+        resultats.forEach(({ cle, message }) => { suivant[cle] = message; });
+        return suivant;
+      });
+      if (resultats.some(({ message }) => !message)) setDerniereMiseAJour(new Date());
+      tableauBordChargeRef.current = true;
     } finally {
-      setChargement(false);
-      setActualisation(false);
+      if (generation === requeteChargementRef.current) {
+        chargementEnCoursRef.current = false;
+        setChargement(false);
+        setActualisation(false);
+        setSectionsEnChargement((precedent) => ({
+          ...precedent,
+          ...Object.fromEntries(cibles.map((cle) => [cle, false])),
+        }));
+      }
     }
   }, [role, peutCommandes, peutProduction, peutStock, peutRentabilite, peutCatalogue]);
 
-  useEffect(() => { charger(); }, [charger]);
+  useEffect(() => {
+    charger();
+    return () => {
+      requeteChargementRef.current += 1;
+      chargementEnCoursRef.current = false;
+    };
+  }, [charger]);
 
   const commandesParStatut = useMemo(() =>
     Object.keys(LIBELLES_STATUT_COMMANDE).map((code) => ({
@@ -382,7 +479,7 @@ export default function DashboardHomePage() {
       ["SUR_MARGE", t("resultatsControle.SUR_MARGE"), rentabilite.nombre_sur_marge],
     ].filter((x) => x[2] > 0).map(([code, label, value]) => ({
       label, value, couleur: MARGE[code],
-    })) : [], [rentabilite]);
+    })) : [], [rentabilite, t]);
 
   const composantsEscalier = useMemo(() =>
     [...composantsAReviser]
@@ -405,19 +502,19 @@ export default function DashboardHomePage() {
     <Panneau {...{ titre, sousTitre }}>{contenu}</Panneau>
   );
 
-  const ongletsDisponibles = [
-    ["synthese", t("dashboard.onglets.synthese"), <DashboardIcon fontSize="small" />, true],
-    ["commandes", t("dashboard.onglets.commandes"), <AssignmentIcon fontSize="small" />, peutCommandes],
-    ["production", t("dashboard.onglets.production"), <PrecisionManufacturingIcon fontSize="small" />, peutProduction],
-    ["stock", t("dashboard.onglets.stock"), <Inventory2Icon fontSize="small" />, peutStock],
-    ["rentabilite", t("dashboard.onglets.rentabilite"), <AssessmentIcon fontSize="small" />, peutRentabilite],
-  ].filter((x) => x[3]);
-
-  useEffect(() => {
-    if (!ongletsDisponibles.some((x) => x[0] === onglet)) {
-      setOnglet(ongletsDisponibles[0]?.[0] || "synthese");
-    }
-  }, [role]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ongletsDisponibles = useMemo(() => [
+    ["synthese", t("dashboard.onglets.synthese"), <DashboardIcon key="synthese" fontSize="small" />, true],
+    ["commandes", t("dashboard.onglets.commandes"), <AssignmentIcon key="commandes" fontSize="small" />, peutCommandes],
+    ["production", t("dashboard.onglets.production"), <PrecisionManufacturingIcon key="production" fontSize="small" />, peutProduction],
+    ["stock", t("dashboard.onglets.stock"), <Inventory2Icon key="stock" fontSize="small" />, peutStock],
+    ["rentabilite", t("dashboard.onglets.rentabilite"), <AssessmentIcon key="rentabilite" fontSize="small" />, peutRentabilite],
+  ].filter((x) => x[3]), [t, peutCommandes, peutProduction, peutStock, peutRentabilite]);
+  const ongletActif = ongletsDisponibles.some(([id]) => id === onglet)
+    ? onglet
+    : ongletsDisponibles[0]?.[0] || "synthese";
+  const aUneErreur = Object.values(erreursChargement).some(Boolean);
+  const rentabiliteDisponible = Boolean(rentabilite) && !erreursChargement.rentabilite;
+  const catalogueDisponible = peutCatalogue && !erreursChargement.catalogue;
 
   const action = (label, path, variant = "outlined") => (
     <Button
@@ -434,14 +531,31 @@ export default function DashboardHomePage() {
   const exporterTableauBord = async () => {
     const e = await import("../utils/exportateur");
     const titreDocument = t("dashboard.export.tableauDeBord");
+    compteurExportRef.current += 1;
+    const suffixeExport = compteurExportRef.current;
     const meta = [
-      { libelle: t("dashboard.export.role"), valeur: utilisateur?.role || "—" },
+      { libelle: t("dashboard.export.role"), valeur: roleLibelle },
       { libelle: t("dashboard.export.exporteLe"), valeur: new Date().toLocaleString(locale) },
-      { libelle: t("dashboard.export.commandes"), valeur: String(commandes.length) },
-      { libelle: t("dashboard.export.dossiers"), valeur: String(dossiers.length) },
-      { libelle: t("dashboard.export.articlesEnAlerte"), valeur: String(articlesEnAlerte.length) },
     ];
-    if (rentabilite) {
+    if (peutCommandes) {
+      meta.push({
+        libelle: t("dashboard.export.commandes"),
+        valeur: erreursChargement.commandes ? "—" : String(commandes.length),
+      });
+    }
+    if (peutProduction) {
+      meta.push({
+        libelle: t("dashboard.export.dossiers"),
+        valeur: erreursChargement.dossiers ? "—" : String(dossiers.length),
+      });
+    }
+    if (peutStock) {
+      meta.push({
+        libelle: t("dashboard.export.articlesEnAlerte"),
+        valeur: erreursChargement.articles ? "—" : String(articlesEnAlerte.length),
+      });
+    }
+    if (peutRentabilite && rentabilite && !erreursChargement.rentabilite) {
       meta.push({
         libelle: t("dashboard.export.margeMoyenne"),
         valeur: `${rentabilite.marge_moyenne_pourcentage}%`,
@@ -451,7 +565,7 @@ export default function DashboardHomePage() {
     // Export multi-feuilles Excel si possible, sinon PDF riche
     const feuilles = [];
 
-    if (peutCommandes && commandesParStatut.length) {
+    if (peutCommandes && !erreursChargement.commandes && commandesParStatut.length) {
       feuilles.push({
         nom: t("dashboard.export.feuilleCommandes"),
         titre: t("dashboard.export.repartitionCommandesParStatut"),
@@ -464,7 +578,7 @@ export default function DashboardHomePage() {
       });
     }
 
-    if (peutProduction && chargeParAtelier.length) {
+    if (peutProduction && !erreursChargement.dossiers && !erreursChargement.ateliers && chargeParAtelier.length) {
       feuilles.push({
         nom: t("dashboard.export.feuilleProduction"),
         titre: t("dashboard.export.chargeParAtelier"),
@@ -479,7 +593,7 @@ export default function DashboardHomePage() {
       });
     }
 
-    if (peutStock && articles.length) {
+    if (peutStock && !erreursChargement.articles && articles.length) {
       feuilles.push({
         nom: t("dashboard.export.feuilleStock"),
         titre: t("dashboard.export.articlesAlertesSeuil"),
@@ -496,7 +610,7 @@ export default function DashboardHomePage() {
       });
     }
 
-    if (peutRentabilite && rentabilite) {
+    if (peutRentabilite && rentabilite && !erreursChargement.rentabilite) {
       feuilles.push({
         nom: t("dashboard.export.feuilleRentabilite"),
         titre: t("dashboard.export.syntheseRentabilite"),
@@ -518,12 +632,12 @@ export default function DashboardHomePage() {
 
     if (feuilles.length) {
       await e.exporterExcel({
-        fichier: `${t("dashboard.export.fichier")}_${Date.now()}.xlsx`,
+        fichier: `${t("dashboard.export.fichier")}_${suffixeExport}.xlsx`,
         feuilles,
       });
     } else {
       await e.exporterPDF({
-        fichier: `${t("dashboard.export.fichier")}_${Date.now()}.pdf`,
+        fichier: `${t("dashboard.export.fichier")}_${suffixeExport}.pdf`,
         titre: t("dashboard.export.pdfTitre"),
         sousTitre: t("dashboard.export.pdfSousTitre"),
         meta,
@@ -535,22 +649,58 @@ export default function DashboardHomePage() {
 
   const resumeContenu = (
     <Stack spacing={1.25}>
-      <Grid container spacing={1.25} alignItems="stretch">
-        {peutCommandes && (
+      {peutCommandes && (
+        <AlerteSection
+          message={erreursChargement.commandes}
+          onRetry={() => charger(true, ["commandes"])}
+          disabled={actualisation || sectionsEnChargement.commandes}
+        />
+      )}
+      {peutProduction && (
+        <AlerteSection
+          message={erreursChargement.dossiers}
+          onRetry={() => charger(true, ["dossiers"])}
+          disabled={actualisation || sectionsEnChargement.dossiers}
+        />
+      )}
+      {peutProduction && (
+        <AlerteSection
+          message={erreursChargement.ateliers}
+          onRetry={() => charger(true, ["ateliers"])}
+          disabled={actualisation || sectionsEnChargement.ateliers}
+        />
+      )}
+      {peutStock && (
+        <AlerteSection
+          message={erreursChargement.articles}
+          onRetry={() => charger(true, ["articles"])}
+          disabled={actualisation || sectionsEnChargement.articles}
+        />
+      )}
+      {peutRentabilite && (
+        <AlerteSection
+          message={erreursChargement.rentabilite}
+          onRetry={() => charger(true, ["rentabilite"])}
+          disabled={actualisation || sectionsEnChargement.rentabilite}
+        />
+      )}
+
+      <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+        {peutCommandes && !erreursChargement.commandes && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
             {indicateur(t("dashboard.indicateurs.commandes"), commandes.length,
               t("dashboard.sousTitres.devisEnCours", { n: devisEnCours }),
               palette.primary, <AssignmentIcon fontSize="small" />, () => setOnglet("commandes"))}
           </Col>
         )}
-        {peutProduction && (
+        {peutProduction && !erreursChargement.dossiers && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
             {indicateur(t("dashboard.indicateurs.production"), dossiersEnCours.length,
               t("dashboard.sousTitres.dossiers", { n: dossiers.length }),
               palette.warning, <PrecisionManufacturingIcon fontSize="small" />, () => setOnglet("production"))}
           </Col>
         )}
-        {peutStock && (
+        {peutStock && !erreursChargement.articles && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
             {indicateur(t("dashboard.indicateurs.stockCritique"), articlesEnAlerte.length,
               t("dashboard.sousTitres.articles", { n: articles.length }),
@@ -558,7 +708,7 @@ export default function DashboardHomePage() {
               <WarningAmberIcon fontSize="small" />, () => setOnglet("stock"))}
           </Col>
         )}
-        {peutRentabilite && rentabilite && (
+        {peutRentabilite && rentabilite && !erreursChargement.rentabilite && (
           <Col size={{ xs: 12, sm: 6, lg: 3 }} minHeight={150}>
             {indicateur(t("dashboard.indicateurs.margeMoyenne"), `${rentabilite.marge_moyenne_pourcentage}%`,
               t("dashboard.sousTitres.controles", { n: rentabilite.nombre_controles }), palette.primary,
@@ -567,25 +717,19 @@ export default function DashboardHomePage() {
         )}
       </Grid>
 
-      <Grid container spacing={1.25} alignItems="stretch">
-        {peutCommandes && (
+      <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+        {peutCommandes && !erreursChargement.commandes && (
           <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
             {panneau(t("dashboard.panneaux.repartition"), t("dashboard.panneaux.statutCommandes"),
               <CarteDonutLegende titre={t("dashboard.donutTitres.commandesParStatut")} segments={statutCommandeSegments} />)}
           </Col>
         )}
-        {peutCommandes && (
+        {peutCommandes && !erreursChargement.commandes && (
           <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
             {panneau(t("dashboard.panneaux.activiteCommerciale"), t("dashboard.panneaux.commandesSixMois"),
               <Box sx={{ width: "100%", minHeight: 250 }}>
                 <CarteTendance titre="" data={tendanceCommandes} mode={mode} />
               </Box>)}
-          </Col>
-        )}
-        {!peutCommandes && peutProduction && (
-          <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
-            {panneau(t("dashboard.panneaux.etatProduction"), t("dashboard.panneaux.repartitionDossiers"),
-              <CarteDonutLegende titre={t("dashboard.donutTitres.dossiersParStatut")} segments={statutProductionSegments} />)}
           </Col>
         )}
         <Col size={{ xs: 12, lg: 4 }} minHeight={320}>
@@ -598,14 +742,26 @@ export default function DashboardHomePage() {
               <Paper variant="outlined" sx={{ mt: 1, p: 1.35, borderRadius: 2, bgcolor: "action.hover", width: "100%" }}>
                 <Typography variant="caption" color="text.secondary">{t("dashboard.etatSysteme")}</Typography>
                 <Stack spacing={0.25} sx={{ mt: 0.7 }}>
-                  <MiniStatut label={t("dashboard.miniStatut.commandes")} value={peutCommandes ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
-                  <MiniStatut label={t("dashboard.miniStatut.production")} value={peutProduction ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
+                  <MiniStatut
+                    label={t("dashboard.miniStatut.commandes")}
+                    value={peutCommandes ? (erreursChargement.commandes ? t("dashboard.miniStatut.indisponible") : t("dashboard.miniStatut.disponible")) : "—"}
+                    couleur={!peutCommandes ? HEX.default : (erreursChargement.commandes ? palette.error : palette.success)}
+                  />
+                  <MiniStatut
+                    label={t("dashboard.miniStatut.production")}
+                    value={peutProduction ? ((erreursChargement.dossiers || erreursChargement.ateliers) ? t("dashboard.miniStatut.indisponible") : t("dashboard.miniStatut.disponible")) : "—"}
+                    couleur={!peutProduction ? HEX.default : ((erreursChargement.dossiers || erreursChargement.ateliers) ? palette.error : palette.success)}
+                  />
                   <MiniStatut
                     label={t("dashboard.miniStatut.stock")}
-                    value={peutStock ? (articlesEnAlerte.length ? t("dashboard.miniStatut.alertes", { n: articlesEnAlerte.length }) : t("dashboard.miniStatut.normal")) : "—"}
-                    couleur={peutStock && articlesEnAlerte.length ? palette.error : palette.success}
+                    value={peutStock ? (erreursChargement.articles ? t("dashboard.miniStatut.indisponible") : (articlesEnAlerte.length ? t("dashboard.miniStatut.alertes", { n: articlesEnAlerte.length }) : t("dashboard.miniStatut.normal"))) : "—"}
+                    couleur={!peutStock ? HEX.default : (erreursChargement.articles || articlesEnAlerte.length ? palette.error : palette.success)}
                   />
-                  <MiniStatut label={t("dashboard.miniStatut.rentabilite")} value={peutRentabilite ? t("dashboard.miniStatut.disponible") : "—"} couleur={palette.success} />
+                  <MiniStatut
+                    label={t("dashboard.miniStatut.rentabilite")}
+                    value={peutRentabilite ? (erreursChargement.rentabilite ? t("dashboard.miniStatut.indisponible") : t("dashboard.miniStatut.disponible")) : "—"}
+                    couleur={!peutRentabilite ? HEX.default : (erreursChargement.rentabilite ? palette.error : palette.success)}
+                  />
                 </Stack>
               </Paper>
             </Stack>)}
@@ -616,67 +772,98 @@ export default function DashboardHomePage() {
 
   const commandesVue = (
     <Stack spacing={1.25}>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.commandes"), commandes.length,
-            t("dashboard.sousTitres.commandesEnregistrees"),
-            palette.primary, <AssignmentIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.devisEnCours"), devisEnCours,
-            t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
-            palette.warning, <AssignmentIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.commandesValidees"), commandesValidees,
-            t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
-            palette.success, <AssessmentIcon fontSize="small" />)}
-        </Col>
-      </Grid>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.commandesParStatut"), t("dashboard.panneaux.repartitionActuelle"),
-            <CarteDonutLegende titre={t("dashboard.donutTitres.statuts")} segments={statutCommandeSegments} />)}
-        </Col>
-        <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.tendanceCommandes"), t("dashboard.panneaux.evolutionSixMois"),
-            <CarteTendance titre="" data={tendanceCommandes} mode={mode} />)}
-        </Col>
-      </Grid>
+      <AlerteSection
+        message={erreursChargement.commandes}
+        onRetry={() => charger(true, ["commandes"])}
+        disabled={actualisation || sectionsEnChargement.commandes}
+      />
+      {!erreursChargement.commandes && (
+        <>
+          <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+            <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.commandes"), commandes.length,
+                t("dashboard.sousTitres.commandesEnregistrees"),
+                palette.primary, <AssignmentIcon fontSize="small" />)}
+            </Col>
+            <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.devisEnCours"), devisEnCours,
+                t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
+                palette.warning, <AssignmentIcon fontSize="small" />)}
+            </Col>
+            <Col size={{ xs: 12, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.commandesValidees"), commandesValidees,
+                t("dashboard.sousTitres.surCommandes", { n: commandes.length }),
+                palette.success, <AssessmentIcon fontSize="small" />)}
+            </Col>
+          </Grid>
+          <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+            <Col size={{ xs: 12, md: 4 }} minHeight={320}>
+              {panneau(t("dashboard.panneaux.commandesParStatut"), t("dashboard.panneaux.repartitionActuelle"),
+                <CarteDonutLegende titre={t("dashboard.donutTitres.statuts")} segments={statutCommandeSegments} />)}
+            </Col>
+            <Col size={{ xs: 12, md: 8 }} minHeight={320}>
+              {panneau(t("dashboard.panneaux.tendanceCommandes"), t("dashboard.panneaux.evolutionSixMois"),
+                <CarteTendance titre="" data={tendanceCommandes} mode={mode} />)}
+            </Col>
+          </Grid>
+        </>
+      )}
     </Stack>
   );
 
   const productionVue = (
     <Stack spacing={1.25}>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.enProduction"), dossiersEnCours.length,
-            t("dashboard.sousTitres.surDossiers", { n: dossiers.length }),
-            palette.warning, <PrecisionManufacturingIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.dossiersTotaux"), dossiers.length,
-            t("dashboard.sousTitres.dossiersEnregistrees"),
-            palette.primary, <AssignmentIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.ateliers"), ateliers.length,
-            t("dashboard.sousTitres.ateliersSuivis"),
-            palette.violet, <PrecisionManufacturingIcon fontSize="small" />)}
-        </Col>
-      </Grid>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.statuts"), t("dashboard.panneaux.dossiersFabrication"),
-            <CarteDonutLegende titre={t("dashboard.donutTitres.dossiersParStatut")} segments={statutProductionSegments} />)}
-        </Col>
-        <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.chargeAtelier"), t("dashboard.panneaux.enCoursVsCapacite"),
-            <CarteComparaisonBarres titre="" groupes={ateliersComparaison} />)}
-        </Col>
+      <AlerteSection
+        message={erreursChargement.dossiers}
+        onRetry={() => charger(true, ["dossiers"])}
+        disabled={actualisation || sectionsEnChargement.dossiers}
+      />
+      <AlerteSection
+        message={erreursChargement.ateliers}
+        onRetry={() => charger(true, ["ateliers"])}
+        disabled={actualisation || sectionsEnChargement.ateliers}
+      />
+      {(!erreursChargement.dossiers || !erreursChargement.ateliers) && (
+        <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+          {!erreursChargement.dossiers && (
+            <>
+              <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+                {indicateur(t("dashboard.indicateurs.enProduction"), dossiersEnCours.length,
+                  t("dashboard.sousTitres.surDossiers", { n: dossiers.length }),
+                  palette.warning, <PrecisionManufacturingIcon fontSize="small" />)}
+              </Col>
+              <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+                {indicateur(t("dashboard.indicateurs.dossiersTotaux"), dossiers.length,
+                  t("dashboard.sousTitres.dossiersEnregistrees"),
+                  palette.primary, <AssignmentIcon fontSize="small" />)}
+              </Col>
+            </>
+          )}
+          {!erreursChargement.ateliers && (
+            <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.ateliers"), ateliers.length,
+                t("dashboard.sousTitres.ateliersSuivis"),
+                palette.violet, <PrecisionManufacturingIcon fontSize="small" />)}
+            </Col>
+          )}
+        </Grid>
+      )}
+      <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+        {!erreursChargement.dossiers && (
+          <Col size={{ xs: 12, md: 4 }} minHeight={320}>
+            {panneau(t("dashboard.panneaux.statuts"), t("dashboard.panneaux.dossiersFabrication"),
+              <CarteDonutLegende titre={t("dashboard.donutTitres.dossiersParStatut")} segments={statutProductionSegments} />)}
+          </Col>
+        )}
+        {!erreursChargement.dossiers && !erreursChargement.ateliers && (
+          <Col size={{ xs: 12, md: 8 }} minHeight={320}>
+            {panneau(t("dashboard.panneaux.chargeAtelier"), t("dashboard.panneaux.enCoursVsCapacite"),
+              <CarteComparaisonBarres titre="" groupes={ateliersComparaison} />)}
+          </Col>
+        )}
         <Col size={{ xs: 12 }} minHeight={180}>
           {panneau(t("dashboard.panneaux.pilotage"), t("dashboard.panneaux.accesDirect"),
-            <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
+            <Stack spacing={1.2} sx={{ width: "100%", alignItems: "center", textAlign: "center" }}>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
                 {t("dashboard.textes.suivezDossiers")}
               </Typography>
@@ -691,83 +878,110 @@ export default function DashboardHomePage() {
 
   const stockVue = (
     <Stack spacing={1.25}>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.articlesEnAlerte"), articlesEnAlerte.length,
-            t("dashboard.sousTitres.articles", { n: articles.length }),
-            articlesEnAlerte.length ? palette.error : palette.success,
-            <WarningAmberIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.articlesSuivis"), articles.length,
-            t("dashboard.sousTitres.articlesEnStock"),
-            palette.primary, <Inventory2Icon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.auDessusSeuil"), Math.max(0, articles.length - articlesEnAlerte.length),
-            t("dashboard.sousTitres.niveauStockNormal"), palette.success, <AssessmentIcon fontSize="small" />)}
-        </Col>
-      </Grid>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.niveauxStock"), t("dashboard.panneaux.articlesCritiques"),
-            <CarteProgressionListe titre="" lignes={articlesProgression} />)}
-        </Col>
-        <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.alerteOperationnelle"), t("dashboard.panneaux.decisionRapide"),
-            <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
-              <Typography variant="body2" sx={{ fontSize: 13 }}>
-                {articlesEnAlerte.length
-                  ? t("dashboard.textes.alerteStock", { n: articlesEnAlerte.length })
-                  : t("dashboard.textes.aucuneAlerteStock")}
-              </Typography>
-              <Button
-                variant={articlesEnAlerte.length ? "contained" : "outlined"}
-                endIcon={<ArrowForwardIcon />}
-                onClick={() => navigate("/stock")}
-                sx={{ borderRadius: 2 }}
-              >
-                {t("dashboard.acces.ouvrirStock")}
-              </Button>
-            </Stack>)}
-        </Col>
-      </Grid>
+      <AlerteSection
+        message={erreursChargement.articles}
+        onRetry={() => charger(true, ["articles"])}
+        disabled={actualisation || sectionsEnChargement.articles}
+      />
+      {!erreursChargement.articles && (
+        <>
+          <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+            <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.articlesEnAlerte"), articlesEnAlerte.length,
+                t("dashboard.sousTitres.articles", { n: articles.length }),
+                articlesEnAlerte.length ? palette.error : palette.success,
+                <WarningAmberIcon fontSize="small" />)}
+            </Col>
+            <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.articlesSuivis"), articles.length,
+                t("dashboard.sousTitres.articlesEnStock"),
+                palette.primary, <Inventory2Icon fontSize="small" />)}
+            </Col>
+            <Col size={{ xs: 12, sm: 12, md: 4 }} minHeight={150}>
+              {indicateur(t("dashboard.indicateurs.auDessusSeuil"), Math.max(0, articles.length - articlesEnAlerte.length),
+                t("dashboard.sousTitres.niveauStockNormal"), palette.success, <AssessmentIcon fontSize="small" />)}
+            </Col>
+          </Grid>
+          <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+            <Col size={{ xs: 12, md: 8 }} minHeight={320}>
+              {panneau(t("dashboard.panneaux.niveauxStock"), t("dashboard.panneaux.articlesCritiques"),
+                <CarteProgressionListe titre="" lignes={articlesProgression} />)}
+            </Col>
+            <Col size={{ xs: 12, md: 4 }} minHeight={320}>
+              {panneau(t("dashboard.panneaux.alerteOperationnelle"), t("dashboard.panneaux.decisionRapide"),
+                <Stack spacing={1.2} sx={{ width: "100%", alignItems: "center", textAlign: "center" }}>
+                  <Typography variant="body2" sx={{ fontSize: 13 }}>
+                    {articlesEnAlerte.length
+                      ? t("dashboard.textes.alerteStock", { n: articlesEnAlerte.length })
+                      : t("dashboard.textes.aucuneAlerteStock")}
+                  </Typography>
+                  <Button
+                    variant={articlesEnAlerte.length ? "contained" : "outlined"}
+                    endIcon={<ArrowForwardIcon />}
+                    onClick={() => navigate("/stock")}
+                    sx={{ borderRadius: 2 }}
+                  >
+                    {t("dashboard.acces.ouvrirStock")}
+                  </Button>
+                </Stack>)}
+            </Col>
+          </Grid>
+        </>
+      )}
     </Stack>
   );
 
   const rentabiliteVue = (
     <Stack spacing={1.25}>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.margeMoyenne"),
-            `${rentabilite?.marge_moyenne_pourcentage ?? 0}%`,
-            t("dashboard.sousTitres.controles", { n: rentabilite?.nombre_controles ?? 0 }),
-            palette.primary, <TrendingUpIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.ecartsSignificatifs"),
-            rentabilite?.nombre_ecarts_significatifs ?? 0,
-            t("dashboard.sousTitres.surFiches", { n: rentabilite?.nombre_controles ?? 0 }),
-            rentabilite?.nombre_ecarts_significatifs ? palette.error : palette.success,
-            <WarningAmberIcon fontSize="small" />)}
-        </Col>
-        <Col size={{ xs: 12, md: 4 }} minHeight={150}>
-          {indicateur(t("dashboard.indicateurs.controlesRealises"), rentabilite?.nombre_controles ?? 0,
-            t("dashboard.sousTitres.fichesAnalysees"), palette.violet, <AssessmentIcon fontSize="small" />)}
-        </Col>
-      </Grid>
-      <Grid container spacing={1.25} alignItems="stretch">
-        <Col size={{ xs: 12, md: 4 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.resultatsControle"), t("dashboard.panneaux.repartitionMarges"),
-            <CarteDonutLegende titre={t("dashboard.donutTitres.resultats")} segments={rentabiliteSegments} />)}
-        </Col>
-        <Col size={{ xs: 12, md: 8 }} minHeight={320}>
-          {panneau(t("dashboard.panneaux.composantsReviser"), t("dashboard.panneaux.rg37"),
-            <CarteEscalier titre="" sousTitre="" data={composantsEscalier} />)}
-        </Col>
+      <AlerteSection
+        message={erreursChargement.rentabilite}
+        onRetry={() => charger(true, ["rentabilite"])}
+        disabled={actualisation || sectionsEnChargement.rentabilite}
+      />
+      {peutCatalogue && (
+        <AlerteSection
+          message={erreursChargement.catalogue}
+          onRetry={() => charger(true, ["catalogue"])}
+          disabled={actualisation || sectionsEnChargement.catalogue}
+        />
+      )}
+      {rentabiliteDisponible && (
+        <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+          <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+            {indicateur(t("dashboard.indicateurs.margeMoyenne"),
+              `${rentabilite.marge_moyenne_pourcentage}%`,
+              t("dashboard.sousTitres.controles", { n: rentabilite.nombre_controles }),
+              palette.primary, <TrendingUpIcon fontSize="small" />)}
+          </Col>
+          <Col size={{ xs: 12, sm: 6, md: 4 }} minHeight={150}>
+            {indicateur(t("dashboard.indicateurs.ecartsSignificatifs"),
+              rentabilite.nombre_ecarts_significatifs,
+              t("dashboard.sousTitres.surFiches", { n: rentabilite.nombre_controles }),
+              rentabilite.nombre_ecarts_significatifs ? palette.error : palette.success,
+              <WarningAmberIcon fontSize="small" />)}
+          </Col>
+          <Col size={{ xs: 12, md: 4 }} minHeight={150}>
+            {indicateur(t("dashboard.indicateurs.controlesRealises"), rentabilite.nombre_controles,
+              t("dashboard.sousTitres.fichesAnalysees"), palette.violet, <AssessmentIcon fontSize="small" />)}
+          </Col>
+        </Grid>
+      )}
+      <Grid container spacing={1.25} sx={{ alignItems: "stretch" }}>
+        {rentabiliteDisponible && (
+          <Col size={{ xs: 12, md: catalogueDisponible ? 4 : 12 }} minHeight={320}>
+            {panneau(t("dashboard.panneaux.resultatsControle"), t("dashboard.panneaux.repartitionMarges"),
+              <CarteDonutLegende titre={t("dashboard.donutTitres.resultats")} segments={rentabiliteSegments} />)}
+          </Col>
+        )}
+        {catalogueDisponible && (
+          <Col size={{ xs: 12, md: rentabiliteDisponible ? 8 : 12 }} minHeight={320}>
+            {panneau(t("dashboard.panneaux.composantsReviser"), t("dashboard.panneaux.rg37"),
+              <CarteEscalier titre="" sousTitre="" data={composantsEscalier} />)}
+          </Col>
+        )}
         <Col size={{ xs: 12 }} minHeight={180}>
           {panneau(t("dashboard.panneaux.pilotageRentabilite"), t("dashboard.panneaux.actions"),
-            <Stack spacing={1.2} alignItems="center" textAlign="center" sx={{ width: "100%" }}>
+            <Stack spacing={1.2} sx={{ width: "100%", alignItems: "center", textAlign: "center" }}>
               <Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>
                 {t("dashboard.textes.consultezControles")}
               </Typography>
@@ -798,7 +1012,7 @@ export default function DashboardHomePage() {
   if (chargement) {
     return (
       <Box sx={{ minHeight: "calc(100vh - 112px)", display: "grid", placeItems: "center", py: 4 }}>
-        <Stack alignItems="center" spacing={1.25}>
+        <Stack spacing={1.25} sx={{ alignItems: "center" }}>
           <CircularProgress size={34} />
           <Typography variant="body2" color="text.secondary">
             {t("dashboard.chargement")}
@@ -837,7 +1051,7 @@ export default function DashboardHomePage() {
                   {t("dashboard.titre")}
                  </Typography>
                 <Typography sx={{ fontSize: 12, color: "text.secondary" }} noWrap>
-                  {t("dashboard.sousTitre", { role: utilisateur?.role || t("dashboard.utilisateur") })}
+                  {t("dashboard.sousTitre", { role: roleLibelle })}
                 </Typography>
               </Box>
             </Box>
@@ -853,7 +1067,12 @@ export default function DashboardHomePage() {
               )}
               <TooltipMui title={t("dashboard.actualiser")}>
                 <span>
-                  <IconButton size="small" onClick={() => charger(true)} disabled={actualisation}>
+                  <IconButton
+                    size="small"
+                    aria-label={t("dashboard.actualiser")}
+                    onClick={() => charger(true)}
+                    disabled={actualisation}
+                  >
                     {actualisation ? <CircularProgress size={17} /> : <RefreshIcon fontSize="small" />}
                   </IconButton>
                 </span>
@@ -867,14 +1086,29 @@ export default function DashboardHomePage() {
             </Box>
           </Box>
 
-          {erreur && (
-            <Alert severity="warning" sx={{ mt: 1.2, py: 0 }}>
-              {erreur}
+          {actualisation && (
+            <LinearProgress
+              aria-label={t("dashboard.actualiser")}
+              sx={{ mt: 1.2, height: 3, borderRadius: 2 }}
+            />
+          )}
+
+          {aUneErreur && (
+            <Alert
+              severity="error"
+              sx={{ mt: 1.2, py: 0 }}
+              action={
+                <Button color="inherit" size="small" onClick={() => charger(true)} disabled={actualisation}>
+                  {t("commun.reessayer")}
+                </Button>
+              }
+            >
+              {t("dashboard.chargementErreur")}
             </Alert>
           )}
 
           <Tabs
-            value={onglet}
+            value={ongletActif}
             onChange={(_, v) => setOnglet(v)}
             variant="scrollable"
             allowScrollButtonsMobile
@@ -894,7 +1128,7 @@ export default function DashboardHomePage() {
       </Card>
 
       <Box sx={{ width: "100%", height: "auto", minHeight: 0, overflow: "visible" }}>
-        {vues[onglet]}
+        {vues[ongletActif]}
       </Box>
     </Box>
   );

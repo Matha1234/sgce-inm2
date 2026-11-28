@@ -1,30 +1,55 @@
-import { Routes, Route } from "react-router-dom";
+import { lazy, Suspense } from "react";
+import { Box, CircularProgress, Typography } from "@mui/material";
+import { Outlet, Routes, Route } from "react-router-dom";
 
 import ProtectedRoute from "./routes/ProtectedRoute";
 import AppLayout from "./layout/AppLayout";
-
 import LoginPage from "./pages/LoginPage";
 import ReinitialiserMotDePassePage from "./pages/ReinitialiserMotDePassePage";
 import AccesRefusePage from "./pages/AccesRefusePage";
 import PageIntrouvablePage from "./pages/PageIntrouvablePage";
-import DashboardHomePage from "./pages/DashboardHomePage";
-import CommandesListPage from "./pages/CommandesListPage";
-import OrganismesPage from "./pages/OrganismesPage";
-import CommandeCreatePage from "./pages/CommandeCreatePage";
-import CommandeDetailPage from "./pages/CommandeDetailPage";
-import DevisListPage from "./pages/DevisListPage";
-import DevisDetailPage from "./pages/DevisDetailPage";
-import EstimationsListPage from "./pages/EstimationsListPage";
-import EstimationDetailPage from "./pages/EstimationDetailPage";
-import DossiersListPage from "./pages/DossiersListPage";
-import DossierDetailPage from "./pages/DossierDetailPage";
-import StockPage from "./pages/StockPage";
-import UtilisateursPage from "./pages/UtilisateursPage";
-import FacturesListPage from "./pages/FacturesListPage";
-import ControlesListPage from "./pages/ControlesListPage";
-import MessageriePage from "./pages/MessageriePage";
-import ParametresPage from "./pages/ParametresPage";
-import CataloguePage from "./pages/CataloguePage";
+import { useLangue } from "./i18n/LangueProvider";
+import {
+  ROLES_ADMIN,
+  ROLES_COMMANDES,
+  ROLES_RENTABILITE,
+  ROLES_STOCK,
+} from "./utils/permissions";
+
+const DashboardHomePage = lazy(() => import("./pages/DashboardHomePage"));
+const CommandesListPage = lazy(() => import("./pages/CommandesListPage"));
+const OrganismesPage = lazy(() => import("./pages/OrganismesPage"));
+const CommandeCreatePage = lazy(() => import("./pages/CommandeCreatePage"));
+const CommandeDetailPage = lazy(() => import("./pages/CommandeDetailPage"));
+const DevisListPage = lazy(() => import("./pages/DevisListPage"));
+const DevisDetailPage = lazy(() => import("./pages/DevisDetailPage"));
+const EstimationsListPage = lazy(() => import("./pages/EstimationsListPage"));
+const EstimationDetailPage = lazy(() => import("./pages/EstimationDetailPage"));
+const DossiersListPage = lazy(() => import("./pages/DossiersListPage"));
+const DossierDetailPage = lazy(() => import("./pages/DossierDetailPage"));
+const StockPage = lazy(() => import("./pages/StockPage"));
+const UtilisateursPage = lazy(() => import("./pages/UtilisateursPage"));
+const FacturesListPage = lazy(() => import("./pages/FacturesListPage"));
+const ControlesListPage = lazy(() => import("./pages/ControlesListPage"));
+const MessageriePage = lazy(() => import("./pages/MessageriePage"));
+const ParametresPage = lazy(() => import("./pages/ParametresPage"));
+const CataloguePage = lazy(() => import("./pages/CataloguePage"));
+
+function RouteSuspendue() {
+  const { t } = useLangue();
+  return (
+    <Suspense
+      fallback={
+        <Box role="status" sx={{ display: "grid", placeItems: "center", minHeight: 280, gap: 1.5 }}>
+          <CircularProgress />
+          <Typography variant="body2" color="text.secondary">{t("commun.chargement")}</Typography>
+        </Box>
+      }
+    >
+      <Outlet />
+    </Suspense>
+  );
+}
 
 export default function App() {
   return (
@@ -35,48 +60,55 @@ export default function App() {
 
       <Route element={<ProtectedRoute />}>
         <Route element={<AppLayout />}>
-          <Route path="/" element={<DashboardHomePage />} />
-          <Route path="/messagerie" element={<MessageriePage />} />
-          <Route path="/parametres" element={<ParametresPage />} />
+          <Route element={<RouteSuspendue />}>
+            <Route path="/" element={<DashboardHomePage />} />
+            <Route path="/messagerie" element={<MessageriePage />} />
+            <Route path="/parametres" element={<ParametresPage />} />
 
-          {/* Agent SDO (+ Admin) : commandes, devis, estimations, factures */}
-          <Route element={<ProtectedRoute rolesAutorises={["AGENT_SDO"]} />}>
+            {/* Lecture des commandes : tout utilisateur authentifié (backend
+                CommandeListCreateView / CommandeDetailView en GET). */}
             <Route path="/commandes" element={<CommandesListPage />} />
-            <Route path="/commandes/nouvelle" element={<CommandeCreatePage />} />
             <Route path="/commandes/:id" element={<CommandeDetailPage />} />
 
-            <Route path="/clients" element={<OrganismesPage />} />
+            {/* Agent SDO (+ Admin) : création et écriture commerciale. */}
+            <Route element={<ProtectedRoute rolesAutorises={ROLES_COMMANDES} />}>
+              <Route path="/commandes/nouvelle" element={<CommandeCreatePage />} />
 
-            <Route path="/devis" element={<DevisListPage />} />
-            <Route path="/devis/:id" element={<DevisDetailPage />} />
+              <Route path="/clients" element={<OrganismesPage />} />
 
-            <Route path="/estimations" element={<EstimationsListPage />} />
-            <Route path="/estimations/:id" element={<EstimationDetailPage />} />
+              <Route path="/devis" element={<DevisListPage />} />
+              <Route path="/devis/:id" element={<DevisDetailPage />} />
 
-            <Route path="/factures" element={<FacturesListPage />} />
-          </Route>
+              <Route path="/estimations" element={<EstimationsListPage />} />
+              <Route path="/estimations/:id" element={<EstimationDetailPage />} />
 
-          <Route element={<ProtectedRoute rolesAutorises={["CHEF_ATELIER", "AGENT_SDO"]} />}>
+              <Route path="/factures" element={<FacturesListPage />} />
+            </Route>
+
+            {/* Lecture de la production : tout utilisateur authentifié. Les
+                écritures restent filtrées par rôle et atelier côté interface/API. */}
             <Route path="/dossiers" element={<DossiersListPage />} />
             <Route path="/dossiers/:id" element={<DossierDetailPage />} />
-          </Route>
 
-          <Route element={<ProtectedRoute rolesAutorises={["MAGASINIER"]} />}>
-            <Route path="/stock" element={<StockPage />} />
-          </Route>
+            <Route element={<ProtectedRoute rolesAutorises={ROLES_STOCK} />}>
+              <Route path="/stock" element={<StockPage />} />
+            </Route>
 
-          {/* Agent SDO : contrôle du prix de revient (UC-06). Admin : accès via ProtectedRoute. */}
-          <Route element={<ProtectedRoute rolesAutorises={["AGENT_SDO"]} />}>
-            <Route path="/rentabilite" element={<ControlesListPage />} />
-          </Route>
+            {/* Contrôle du prix de revient (UC-06) : lecture Agent SDO et Chef
+                d'atelier (backend IsConsultControle), écriture Chef seulement.
+                Admin : accès via ProtectedRoute. */}
+            <Route element={<ProtectedRoute rolesAutorises={ROLES_RENTABILITE} />}>
+              <Route path="/rentabilite" element={<ControlesListPage />} />
+            </Route>
 
-          {/* Admin uniquement : comptes utilisateurs et catalogue (référentiel).
-              P2 : la liste était vide (`[]`), ce qui ne restreignait à rien — le
-              rôle Admin passant en dehors du test, seul un profil manquant dans
-              le stockage local ouvrait ces pages aux autres rôles. */}
-          <Route element={<ProtectedRoute rolesAutorises={["ADMIN"]} />}>
-            <Route path="/utilisateurs" element={<UtilisateursPage />} />
+            {/* Le catalogue est lisible par tout utilisateur authentifié ; seules
+                ses écritures sont Admin-only (LectureOuAdminMixin). */}
             <Route path="/catalogue" element={<CataloguePage />} />
+
+            {/* Admin uniquement : gestion des comptes utilisateurs. */}
+            <Route element={<ProtectedRoute rolesAutorises={ROLES_ADMIN} />}>
+              <Route path="/utilisateurs" element={<UtilisateursPage />} />
+            </Route>
           </Route>
         </Route>
       </Route>

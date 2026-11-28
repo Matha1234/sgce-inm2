@@ -1,8 +1,10 @@
 from django.db.models import Avg
 from rest_framework import generics
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.commandes.serializers import atelier_accessible_pour_ecriture
 from apps.utilisateurs.permissions import IsChefAtelier, IsRole
 
 from . import services
@@ -23,6 +25,25 @@ def _serializer_detail(controle, request):
     return ControlePrixRevientSerializer(
         controle, context={"request": request, "avec_analyse": True}
     )
+
+
+def _verifier_atelier_ecriture(request, controle):
+    """
+    RG17 : un Chef d'atelier n'écrit que sur les dossiers de ses ateliers.
+
+    Le contrôle de rôle (IsEcritureControle) ne suffit pas : sans ce verrou,
+    un Chef pouvait créer une fiche, la recalculer, la corriger ou la clôturer
+    sur un dossier d'un autre atelier en changeant simplement l'identifiant
+    dans la requête. La lecture reste volontairement large (contrat documenté :
+    tout Chef voit les contrôles SPA et SPB) ; seules les écritures sont
+    restreintes. Les autres rôles habilités (Admin) ne sont pas filtrés.
+    """
+    dossier = getattr(controle, "dossier", None)
+    if not atelier_accessible_pour_ecriture(request, dossier):
+        raise PermissionDenied(
+            "Vous ne pouvez modifier que les contrôles des dossiers de votre "
+            "atelier (RG17)."
+        )
 
 
 class ControlePrixRevientListCreateView(generics.ListCreateAPIView):
@@ -51,6 +72,12 @@ class ControlePrixRevientListCreateView(generics.ListCreateAPIView):
         return [IsConsultControle()]
 
     def perform_create(self, serializer):
+        dossier = serializer.validated_data.get("dossier")
+        if not atelier_accessible_pour_ecriture(self.request, dossier):
+            raise PermissionDenied(
+                "Vous ne pouvez créer un contrôle que pour un dossier de votre "
+                "atelier (RG17)."
+            )
         serializer.save(controle_par=self.request.user)
 
 
@@ -130,6 +157,12 @@ class _FicheControleActionView(generics.GenericAPIView):
             "dossier", "dossier__atelier", "dossier__commande",
             "dossier__commande__devis", "composant", "ligne_devis",
         )
+
+    def get_object(self):
+        # RG17 : le rôle ouvre le droit d'écrire, l'atelier du dossier le borne.
+        controle = super().get_object()
+        _verifier_atelier_ecriture(self.request, controle)
+        return controle
 
 
 class ControleCalculView(_FicheControleActionView):
