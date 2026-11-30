@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions,
-  DialogContent, DialogTitle, Divider, IconButton, MenuItem, Paper,
+  DialogContent, DialogTitle, Divider, FormHelperText, IconButton, MenuItem, Paper,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead,
   TableRow, TextField, Tooltip, Typography,
 } from "@mui/material";
@@ -10,6 +10,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import PaidIcon from "@mui/icons-material/Paid";
 import HistoryIcon from "@mui/icons-material/History";
 import FileDownloadOutlinedIcon from "@mui/icons-material/FileDownloadOutlined";
+import FileUploadOutlinedIcon from "@mui/icons-material/FileUploadOutlined";
 import SaveOutlinedIcon from "@mui/icons-material/SaveOutlined";
 import ReceiptLongIcon from "@mui/icons-material/ReceiptLong";
 import PictureAsPdfIcon from "@mui/icons-material/PictureAsPdf";
@@ -50,6 +51,12 @@ const COULEUR_PAIEMENT = {
   EN_ATTENTE: "warning",
   PAYEE: "success",
   IMPAYEE: "error",
+};
+
+const COULEUR_TEXTE_PAIEMENT = {
+  EN_ATTENTE: "warning.main",
+  PAYEE: "success.main",
+  IMPAYEE: "error.main",
 };
 
 // Module 9 (§7) : le backend ne connaît qu'une liste de modes — hypothèse
@@ -642,11 +649,15 @@ export default function FacturesListPage() {
                       {`${formaterNombre(facture.montant, locale)} Ar`}
                     </TableCell>
                     <TableCell align="center">
-                      <Chip
-                        size="small"
-                        label={tRef("facturation.statutsPaiement", facture.statut_paiement, LIBELLES_PAIEMENT) || VALEUR_VIDE}
-                        color={COULEUR_PAIEMENT[facture.statut_paiement] || "default"}
-                      />
+                      <Typography
+                        variant="body2"
+                        sx={{
+                          fontWeight: 700,
+                          color: COULEUR_TEXTE_PAIEMENT[facture.statut_paiement] || "text.primary",
+                        }}
+                      >
+                        {tRef("facturation.statutsPaiement", facture.statut_paiement, LIBELLES_PAIEMENT) || VALEUR_VIDE}
+                      </Typography>
                     </TableCell>
                     <TableCell align="center">
                       {formaterDate(facture.date_facture, locale)}
@@ -806,43 +817,54 @@ export default function FacturesListPage() {
                     </TextField>
 
                     {statutPaiementCible === "PAYEE" && (
-                      <>
-                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                          <TextField
-                            size="small"
-                            type="date"
-                            fullWidth
-                            label={t("facturation.paiement.date")}
-                            value={datePaiement}
-                            onChange={(e) => setDatePaiement(e.target.value)}
-                            disabled={paiementEnCours}
-                            error={Boolean(erreursPaiement.date_paiement)}
-                            helperText={erreursPaiement.date_paiement}
-                            slotProps={{
-                              inputLabel: { shrink: true },
-                              htmlInput: { max: dateLocaleVersISO() },
-                            }}
-                          />
-                          <TextField
-                            select
-                            size="small"
-                            fullWidth
-                            label={t("facturation.paiement.mode")}
-                            value={modePaiement}
-                            onChange={(e) => setModePaiement(e.target.value)}
-                            disabled={paiementEnCours}
-                            error={Boolean(erreursPaiement.mode_paiement)}
-                            helperText={erreursPaiement.mode_paiement}
-                          >
-                            <MenuItem value="">{VALEUR_VIDE}</MenuItem>
-                            {Object.keys(LIBELLES_MODE_PAIEMENT).map((code) => (
-                              <MenuItem key={code} value={code}>
-                                {tRef("facturation.modesPaiement", code, LIBELLES_MODE_PAIEMENT)}
-                              </MenuItem>
-                            ))}
-                          </TextField>
-                        </Stack>
-                        <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                      <Box
+                        sx={{
+                          p: { xs: 1.25, sm: 1.5 },
+                          border: "1px solid",
+                          borderColor: "divider",
+                          borderRadius: 2,
+                          bgcolor: "background.default",
+                        }}
+                      >
+                        <Stack spacing={1.25}>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                            {t("facturation.paiement.detailsReglement")}
+                          </Typography>
+                          <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+                            <TextField
+                              size="small"
+                              type="date"
+                              fullWidth
+                              label={t("facturation.paiement.date")}
+                              value={datePaiement}
+                              onChange={(e) => setDatePaiement(e.target.value)}
+                              disabled={paiementEnCours}
+                              error={Boolean(erreursPaiement.date_paiement)}
+                              helperText={erreursPaiement.date_paiement}
+                              slotProps={{
+                                inputLabel: { shrink: true },
+                                htmlInput: { max: dateLocaleVersISO() },
+                              }}
+                            />
+                            <TextField
+                              select
+                              size="small"
+                              fullWidth
+                              label={t("facturation.paiement.mode")}
+                              value={modePaiement}
+                              onChange={(e) => setModePaiement(e.target.value)}
+                              disabled={paiementEnCours}
+                              error={Boolean(erreursPaiement.mode_paiement)}
+                              helperText={erreursPaiement.mode_paiement}
+                            >
+                              <MenuItem value="">{VALEUR_VIDE}</MenuItem>
+                              {Object.keys(LIBELLES_MODE_PAIEMENT).map((code) => (
+                                <MenuItem key={code} value={code}>
+                                  {tRef("facturation.modesPaiement", code, LIBELLES_MODE_PAIEMENT)}
+                                </MenuItem>
+                              ))}
+                            </TextField>
+                          </Stack>
                           <TextField
                             size="small"
                             fullWidth
@@ -854,19 +876,125 @@ export default function FacturesListPage() {
                             helperText={erreursPaiement.reference}
                             slotProps={{ htmlInput: { maxLength: 50 } }}
                           />
-                          <TextField
-                            size="small"
-                            fullWidth
-                            type="file"
-                            label={t("facturation.paiement.justificatif")}
-                            disabled={paiementEnCours}
-                            onChange={(e) => setJustificatif(e.target.files?.[0] || null)}
-                            error={Boolean(erreursPaiement.justificatif)}
-                            helperText={erreursPaiement.justificatif || justificatif?.name}
-                            slotProps={{ htmlInput: { accept: ".pdf,.jpg,.jpeg,.png,.webp" } }}
-                          />
+
+                          <Box>
+                            <Typography id="facture-justificatif-label" variant="body2" sx={{ fontWeight: 600 }}>
+                              {t("facturation.paiement.justificatif")}
+                            </Typography>
+                            <Box
+                              role="group"
+                              aria-labelledby="facture-justificatif-label"
+                              aria-describedby={
+                                erreursPaiement.justificatif
+                                  ? "facture-justificatif-erreur"
+                                  : "facture-justificatif-aide"
+                              }
+                              sx={{
+                                mt: 0.75,
+                                p: 1.5,
+                                display: "flex",
+                                flexDirection: { xs: "column", sm: "row" },
+                                alignItems: { xs: "stretch", sm: "center" },
+                                gap: 1.5,
+                                border: "1px dashed",
+                                borderColor: erreursPaiement.justificatif ? "error.main" : "divider",
+                                borderRadius: 2,
+                                bgcolor: justificatif ? "action.selected" : "action.hover",
+                              }}
+                            >
+                              <Stack direction="row" spacing={1.25} sx={{ minWidth: 0, flex: 1 }}>
+                                <FileUploadOutlinedIcon sx={{ color: "text.secondary", flexShrink: 0 }} />
+                                <Box sx={{ minWidth: 0 }}>
+                                  <Typography
+                                    variant="body2"
+                                    noWrap
+                                    title={justificatif?.name}
+                                    aria-live="polite"
+                                    sx={{
+                                      fontWeight: 600,
+                                      color: justificatif ? "text.primary" : "text.secondary",
+                                    }}
+                                  >
+                                    {justificatif?.name || t("facturation.paiement.aucunJustificatif")}
+                                  </Typography>
+                                  <Typography
+                                    id="facture-justificatif-aide"
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ display: "block", mt: 0.25 }}
+                                  >
+                                    {t("facturation.paiement.aideJustificatif")}
+                                  </Typography>
+                                </Box>
+                              </Stack>
+                              <Stack
+                                direction="row"
+                                spacing={0.5}
+                                sx={{
+                                  alignSelf: { xs: "stretch", sm: "center" },
+                                  justifyContent: { xs: "flex-start", sm: "flex-end" },
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <Button
+                                  component="label"
+                                  htmlFor="facture-justificatif-fichier"
+                                  variant="outlined"
+                                  size="small"
+                                  disabled={paiementEnCours}
+                                  startIcon={<FileUploadOutlinedIcon />}
+                                  sx={{ flexGrow: { xs: 1, sm: 0 } }}
+                                >
+                                  {t("facturation.paiement.choisirJustificatif")}
+                                </Button>
+                                {justificatif && (
+                                  <Tooltip title={t("facturation.paiement.retirerJustificatif")}>
+                                    <IconButton
+                                      size="small"
+                                      color="error"
+                                      disabled={paiementEnCours}
+                                      aria-label={t("facturation.paiement.retirerJustificatif")}
+                                      onClick={() => {
+                                        setJustificatif(null);
+                                        setErreursPaiement((precedentes) => {
+                                          if (!precedentes.justificatif) return precedentes;
+                                          const suivantes = { ...precedentes };
+                                          delete suivantes.justificatif;
+                                          return suivantes;
+                                        });
+                                      }}
+                                    >
+                                      <CloseIcon fontSize="small" />
+                                    </IconButton>
+                                  </Tooltip>
+                                )}
+                              </Stack>
+                            </Box>
+                            {erreursPaiement.justificatif && (
+                              <FormHelperText id="facture-justificatif-erreur" error sx={{ ml: 0, mt: 0.5 }}>
+                                {erreursPaiement.justificatif}
+                              </FormHelperText>
+                            )}
+                            <input
+                              id="facture-justificatif-fichier"
+                              type="file"
+                              hidden
+                              accept=".pdf,.jpg,.jpeg,.png,.webp"
+                              disabled={paiementEnCours}
+                              onChange={(e) => {
+                                setJustificatif(e.target.files?.[0] || null);
+                                e.currentTarget.value = "";
+                                setErreursPaiement((precedentes) => {
+                                  if (!precedentes.justificatif) return precedentes;
+                                  const suivantes = { ...precedentes };
+                                  delete suivantes.justificatif;
+                                  return suivantes;
+                                });
+                              }}
+                            />
+                          </Box>
                         </Stack>
-                      </>
+                      </Box>
                     )}
 
                     {statutPaiementCible === "IMPAYEE" && (
