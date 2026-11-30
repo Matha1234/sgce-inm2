@@ -10,7 +10,7 @@ sont donc les seules attaquables depuis l'exterieur :
 - POST /api/auth/reinitialiser-mot-de-passe/ -> recherche d'une paire
   uid/token valide.
 
-Le reste de l'API n'est pas limite volontairement : les ecrans du SGCE
+Le reste de l'API n'est pas limite volontairement : les ecrans du GCFCR
 declenchent des rafales de requetes legitimes (tableaux, exports,
 telechargement de photos) qu'un seuil global finirait par casser.
 

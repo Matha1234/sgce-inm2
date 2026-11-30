@@ -7,7 +7,7 @@ from django.utils import timezone
 
 class Utilisateur(AbstractUser):
     """
-    Modele utilisateur personnalise de la plateforme SGCFC.
+    Modele utilisateur personnalise de la plateforme GCFCR.
     Ajoute un champ 'role' a choix fixes par rapport a AbstractUser.
     Correspond a la table 'utilisateurs' documentee dans
     docs/schema/01_schema_utilisateurs.sql

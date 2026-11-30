@@ -1,7 +1,7 @@
 import { createTheme } from "@mui/material/styles";
 
 /**
- * Design system centralisé du SGCFC-INM.
+ * Design system centralisé du GCFCR-INM.
  *
  * `creerTheme(mode)` fabrique le thème clair ou sombre : toutes les pages
  * partagent les mêmes tailles, densités et traitements visuels grâce aux

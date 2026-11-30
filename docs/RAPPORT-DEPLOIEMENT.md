@@ -1,6 +1,6 @@
-# Rapport de déploiement — SGCFC-INM
+# Rapport de déploiement — GCFCR-INM
 
-**Projet :** SGCFC-INM (Système de Gestion des Commandes et de la Facturation — Imprimerie Nationale de Madagascar)
+**Projet :** GCFCR-INM (Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale)
 **Objet :** déploiement local de l'application (backend Django + frontend React) sur un poste Windows, avec Docker.
 **Période :** octobre – novembre 2026.
 **Auteur :** stage M2 — Imprimerie Nationale.
@@ -9,7 +9,7 @@
 
 ## Résumé
 
-L'application SGCFC-INM a été déployée sur un poste Windows servant de serveur local.
+L'application GCFCR-INM a été déployée sur un poste Windows servant de serveur local.
 Deux conteneurs Docker assurent le fonctionnement :
 
 - `sgce_backend` : API Django / Django REST Framework, servie par Gunicorn ;

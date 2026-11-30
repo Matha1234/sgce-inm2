@@ -366,7 +366,7 @@ export default function LoginPage() {
           </Box>
 
           <Typography sx={{ fontWeight: 800, fontSize: 18, letterSpacing: 0.3, mb: 0.75, color: "inherit" }}>
-            SGCFC-INM
+            {t("app.nom")}
           </Typography>
           <Typography
             sx={{

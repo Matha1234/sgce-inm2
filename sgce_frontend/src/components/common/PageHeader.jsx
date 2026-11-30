@@ -5,7 +5,7 @@ const COULEURS_CATEGORIELLES = ["primary", "secondary", "success", "error", "war
 
 /**
  * Pastille carrée arrondie (fond teinté + icône pleine couleur) : identité
- * visuelle commune à toutes les pages du SGCFC-INM. La teinte de fond est
+ * visuelle commune à toutes les pages du GCFCR-INM. La teinte de fond est
  * dérivée de la clé de couleur passée en prop ("primary.main", "success.main"…).
  */
 export function PastilleIcone({ icone, couleur = "primary.main", taille = 34 }) {

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-Generateur de documentation Word (.docx) du SGCFC-INM, SANS dependance externe.
+Generateur de documentation Word (.docx) du GCFCR-INM, SANS dependance externe.
 Le document est construit comme un paquet Office Open XML (ZIP de fichiers XML)
-puis ecrit dans Demonstration_Fonctionnalites_SGCFC-INM.docx.
+puis ecrit dans Demonstration_Fonctionnalites_GCFCR-INM.docx.
 
 Usage :  python _gen_doc_sgce.py   (depuis n'importe quel dossier)
 """
@@ -11,7 +11,7 @@ import os
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SORTIE = os.path.join(HERE, "Demonstration_Fonctionnalites_SGCFC-INM.docx")
+SORTIE = os.path.join(HERE, "Demonstration_Fonctionnalites_GCFCR-INM.docx")
 
 # ---------------------------------------------------------------------------
 # Aides XML
@@ -174,8 +174,8 @@ def add(xml):
 
 
 # --- Page de titre ---
-add(para("SGCFC-INM", style="Title", align="center"))
-add(para("Système de Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient", style="Subtitle", align="center"))
+add(para("GCFCR-INM", style="Title", align="center"))
+add(para("Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale", style="Subtitle", align="center"))
 add(para("Imprimerie Nationale de Madagascar", align="center"))
 add(para(""))
 add(para("Démonstration complète des fonctionnalités, formulaires et entités", style="Heading1", align="center"))

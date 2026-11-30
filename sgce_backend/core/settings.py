@@ -257,7 +257,7 @@ REST_FRAMEWORK = {
     # non interceptee : reponse 500 au lieu d'un 400 lisible par
     # premierMessageErreur(). Voir core/errors.py.
     'EXCEPTION_HANDLER': 'core.errors.exception_handler',
-    # P3 : pas de DEFAULT_THROTTLE_CLASSES - les ecrans du SGCE legitimes
+    # P3 : pas de DEFAULT_THROTTLE_CLASSES - les ecrans du GCFCR legitimes
     # declenchent des rafales de requetes (tableaux, exports, photos) qu'un
     # seuil global finirait par casser. Ces deux seuils ne visent que les
     # routes publiques d'authentification (apps/utilisateurs/throttling.py).
@@ -273,8 +273,8 @@ REST_FRAMEWORK = {
 
 # ── API Documentation ─────────────────────────────────────────────────────
 SPECTACULAR_SETTINGS = {
-    'TITLE': 'SGCFC-INM API',
-    'DESCRIPTION': 'Système de Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient — Imprimerie Nationale de Madagascar',
+    'TITLE': 'GCFCR-INM API',
+    'DESCRIPTION': 'GCFCR-INM — Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale.',
     'VERSION': '1.0.0',
 }
 

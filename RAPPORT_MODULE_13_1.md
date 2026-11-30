@@ -1,4 +1,4 @@
-# Rapport de clôture — Module 13.1 SGCE-INM
+# Rapport de clôture — Module 13.1 GCFCR-INM
 
 ## A. État initial
 

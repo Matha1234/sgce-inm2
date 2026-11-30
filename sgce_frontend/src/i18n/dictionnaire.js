@@ -1,5 +1,5 @@
 /**
- * Dictionnaires de l'interface SGCFC-INM.
+ * Dictionnaires de l'interface GCFCR-INM.
  *
  * Les clés sont communes aux trois langues. `fr` sert de référence : toute
  * clé absente d'une langue est automatiquement remplacée par la version
@@ -19,13 +19,13 @@ export const LANGUES = [
 export const DICTIONNAIRES = {
   fr: {
     app: {
-      nom: "SGCFC-INM",
+      nom: "GCFCR-INM",
       organisation: "Imprimerie Nationale de Madagascar",
     },
     accueil: {
       bienvenue: "Bienvenue !",
       bienvenueNom: "Bienvenue, {nom} !",
-      connecte: "Vous êtes connecté avec succès au SGCFC-INM.",
+      connecte: "Vous êtes connecté avec succès au GCFCR-INM.",
     },
     langue: {
       changer: "Changer la langue",
@@ -114,7 +114,7 @@ export const DICTIONNAIRES = {
       confirmerTitre: "Confirmer la déconnexion",
       confirmerMessage: "Voulez-vous vraiment vous déconnecter de votre session, {nom} ?",
       reussie: "Déconnexion réussie",
-      aBientot: "À bientôt sur le SGCFC-INM.",
+      aBientot: "À bientôt sur le GCFCR-INM.",
       effacerTitre: "Effacer toutes les notifications ?",
       effacerMessage: "{n} notification{s} seront définitivement supprimées. Cette action est irréversible.",
       toutEffacer: "Tout effacer",
@@ -140,7 +140,7 @@ export const DICTIONNAIRES = {
       inconnu: "Une erreur inattendue est survenue. Veuillez réessayer.",
     },
     login: {
-      tagline: "Gestion des coûts, de la fabrication et du contrôle du prix de revient pour l’Imprimerie Nationale.",
+      tagline: "Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale.",
       espaceSecurise: "Espace sécurisé",
       bienvenue: "Bienvenue",
       invite: "Connectez-vous pour accéder au système.",
@@ -168,7 +168,7 @@ export const DICTIONNAIRES = {
     },
     reinitialisation: {
       titre: "Nouveau mot de passe",
-      intro: "Choisissez un nouveau mot de passe pour votre compte SGCFC-INM.",
+      intro: "Choisissez un nouveau mot de passe pour votre compte GCFCR-INM.",
       nouveauMotDePasse: "Nouveau mot de passe",
       confirmer: "Confirmer le mot de passe",
       erreurConfirmation: "Les deux mots de passe ne correspondent pas.",
@@ -291,7 +291,7 @@ export const DICTIONNAIRES = {
     },
     utilisateurs: {
       titre: "Utilisateurs et rôles",
-      sousTitre: "Comptes du SGCFC-INM, rôles et statuts d'accès (UC-10, RG14-RG15).",
+      sousTitre: "Comptes du GCFCR-INM, rôles et statuts d'accès (UC-10, RG14-RG15).",
       recherche: "Rechercher par identifiant, prénom, nom, téléphone, email ou rôle…",
       chargementErreur: "Impossible de charger la liste des utilisateurs.",
       exportTitre: "Liste des comptes utilisateurs",
@@ -349,7 +349,7 @@ export const DICTIONNAIRES = {
       nouveauMotDePasseOptionnel: "Nouveau mot de passe (laisser vide pour conserver)",
       confirmerMotDePasse: "Confirmer le mot de passe",
       informationsTitre: "Informations du compte",
-      desactiverDetail: "Le compte @{username} ne pourra plus se connecter au SGCFC-INM.",
+      desactiverDetail: "Le compte @{username} ne pourra plus se connecter au GCFCR-INM.",
       reactiverDetail: "Le compte @{username} pourra à nouveau se connecter.",
       roleMessage: "Le compte @{username} passera de « {ancien} » à « {nouveau} » (RG14).",
       supprimerTitre: "Supprimer ce compte ?",
@@ -557,7 +557,7 @@ export const DICTIONNAIRES = {
       sousTitre: "Gérez vos informations personnelles, votre photo et la sécurité de votre compte.",
       securite: "Sécurité",
       informationsPersonnelles: "Informations personnelles",
-      infosVisibles: "Ces informations sont visibles par les autres utilisateurs du SGCFC-INM (annuaire, messagerie).",
+      infosVisibles: "Ces informations sont visibles par les autres utilisateurs du GCFCR-INM (annuaire, messagerie).",
       nom: "Nom",
       prenom: "Prénom",
       identifiant: "Identifiant",
@@ -820,7 +820,7 @@ export const DICTIONNAIRES = {
     },
     messagerie: {
       titre: "Messagerie",
-      sousTitre: "Échangez directement avec les autres utilisateurs du SGCFC-INM.",
+      sousTitre: "Échangez directement avec les autres utilisateurs du GCFCR-INM.",
       chargement: "Chargement de la messagerie…",
       actualiser: "Actualiser",
       erreurChargement: "Impossible de charger la messagerie. Réessayez dans un instant.",
@@ -957,8 +957,8 @@ export const DICTIONNAIRES = {
     },
     dashboard: {
       titre: "Tableau de bord",
-      sousTitreEspace: "Pilotage SGCFC-INM · espace {role}",
-      sousTitre: "Pilotage SGCFC-INM · espace {role}",
+      sousTitreEspace: "Pilotage GCFCR-INM · espace {role}",
+      sousTitre: "Pilotage GCFCR-INM · espace {role}",
       utilisateur: "utilisateur",
       chargement: "Chargement du tableau de bord…",
       chargementErreur: "Impossible de charger les données du tableau de bord.",
@@ -1120,7 +1120,7 @@ export const DICTIONNAIRES = {
         surMarge: "Sur-marge",
         ecartsSignificatifs: "Écarts significatifs",
         fichier: "Tableau_de_bord",
-        pdfTitre: "Tableau de bord SGCFC-INM",
+        pdfTitre: "Tableau de bord GCFCR-INM",
         pdfSousTitre: "Rapport de pilotage",
         tableauDeBord: "Tableau de bord",
       },
@@ -1446,7 +1446,7 @@ export const DICTIONNAIRES = {
     },
     pageIntrouvable: {
       titre: "Page introuvable",
-      message: "L'adresse demandée ne correspond à aucune page du SGCFC-INM. Vérifiez le lien ou revenez au tableau de bord.",
+      message: "L'adresse demandée ne correspond à aucune page du GCFCR-INM. Vérifiez le lien ou revenez au tableau de bord.",
       retourTableauDeBord: "Retour au tableau de bord",
     },
     export: {
@@ -1774,13 +1774,13 @@ export const DICTIONNAIRES = {
   },
   en: {
     app: {
-      nom: "SGCFC-INM",
+      nom: "GCFCR-INM",
       organisation: "National Printing House of Madagascar",
     },
     accueil: {
       bienvenue: "Welcome!",
       bienvenueNom: "Welcome, {nom}!",
-      connecte: "You are successfully logged in to SGCFC-INM.",
+      connecte: "You are successfully logged in to GCFCR-INM.",
     },
     langue: {
       changer: "Change language",
@@ -1869,7 +1869,7 @@ export const DICTIONNAIRES = {
       confirmerTitre: "Confirm logout",
       confirmerMessage: "Do you really want to log out of your session, {nom}?",
       reussie: "Logged out successfully",
-      aBientot: "See you soon on SGCFC-INM.",
+      aBientot: "See you soon on GCFCR-INM.",
       effacerTitre: "Delete all notifications?",
       effacerMessage: "{n} notification{s} will be permanently deleted. This action cannot be undone.",
       toutEffacer: "Delete all",
@@ -1923,7 +1923,7 @@ export const DICTIONNAIRES = {
     },
     reinitialisation: {
       titre: "New password",
-      intro: "Choose a new password for your SGCFC-INM account.",
+      intro: "Choose a new password for your GCFCR-INM account.",
       nouveauMotDePasse: "New password",
       confirmer: "Confirm password",
       erreurConfirmation: "The two passwords do not match.",
@@ -2046,7 +2046,7 @@ export const DICTIONNAIRES = {
     },
     utilisateurs: {
       titre: "Users and roles",
-      sousTitre: "SGCFC-INM accounts, roles and access statuses (UC-10, RG14-RG15).",
+      sousTitre: "GCFCR-INM accounts, roles and access statuses (UC-10, RG14-RG15).",
       recherche: "Search by username, first name, last name, phone, email or role…",
       chargementErreur: "Unable to load the user list.",
       exportTitre: "User account list",
@@ -2104,7 +2104,7 @@ export const DICTIONNAIRES = {
       nouveauMotDePasseOptionnel: "New password (leave blank to keep the current one)",
       confirmerMotDePasse: "Confirm password",
       informationsTitre: "Account information",
-      desactiverDetail: "Account @{username} will no longer be able to sign in to SGCFC-INM.",
+      desactiverDetail: "Account @{username} will no longer be able to sign in to GCFCR-INM.",
       reactiverDetail: "Account @{username} will be able to sign in again.",
       roleMessage: "Account @{username} will change from “{ancien}” to “{nouveau}” (RG14).",
       supprimerTitre: "Delete this account?",
@@ -2312,7 +2312,7 @@ export const DICTIONNAIRES = {
       sousTitre: "Manage your personal information, photo and account security.",
       securite: "Security",
       informationsPersonnelles: "Personal information",
-      infosVisibles: "These details are visible to other SGCFC-INM users (directory, messaging).",
+      infosVisibles: "These details are visible to other GCFCR-INM users (directory, messaging).",
       nom: "Last name",
       prenom: "First name",
       identifiant: "Username",
@@ -2570,7 +2570,7 @@ export const DICTIONNAIRES = {
     },
     messagerie: {
       titre: "Messages",
-      sousTitre: "Chat directly with the other SGCFC-INM users.",
+      sousTitre: "Chat directly with the other GCFCR-INM users.",
       chargement: "Loading your messages…",
       actualiser: "Refresh",
       erreurChargement: "Unable to load your messages. Please try again in a moment.",
@@ -2707,8 +2707,8 @@ export const DICTIONNAIRES = {
     },
     dashboard: {
       titre: "Dashboard",
-      sousTitreEspace: "SGCFC-INM management · space {role}",
-      sousTitre: "SGCFC-INM control panel · space {role}",
+      sousTitreEspace: "GCFCR-INM management · space {role}",
+      sousTitre: "GCFCR-INM control panel · space {role}",
       utilisateur: "user",
       chargement: "Loading dashboard…",
       chargementErreur: "Unable to load dashboard data.",
@@ -2870,7 +2870,7 @@ export const DICTIONNAIRES = {
         surMarge: "Above margin",
         ecartsSignificatifs: "Significant deviations",
         fichier: "Dashboard",
-        pdfTitre: "SGCFC-INM Dashboard",
+        pdfTitre: "GCFCR-INM Dashboard",
         pdfSousTitre: "Management report",
         tableauDeBord: "Dashboard",
       },
@@ -3194,7 +3194,7 @@ export const DICTIONNAIRES = {
     },
     pageIntrouvable: {
       titre: "Page not found",
-      message: "The requested address matches no page of SGCFC-INM. Check the link or go back to the dashboard.",
+      message: "The requested address matches no page of GCFCR-INM. Check the link or go back to the dashboard.",
       retourTableauDeBord: "Back to the dashboard",
     },
     export: {
@@ -3520,13 +3520,13 @@ export const DICTIONNAIRES = {
   },
   mg: {
     app: {
-      nom: "SGCFC-INM",
+      nom: "GCFCR-INM",
       organisation: "Imprimerie Nationale de Madagascar",
     },
     accueil: {
       bienvenue: "Tongasoa !",
       bienvenueNom: "Tongasoa, {nom} !",
-      connecte: "Vita soa aman-tsara ny fidirana ao amin’ny SGCFC-INM.",
+      connecte: "Vita soa aman-tsara ny fidirana ao amin’ny GCFCR-INM.",
     },
     langue: {
       changer: "Hanova ny fiteny",
@@ -3615,7 +3615,7 @@ export const DICTIONNAIRES = {
       confirmerTitre: "Hanamarina ny fialana",
       confirmerMessage: "Tena te-hiala amin’ny sesiona ve ianao, {nom} ?",
       reussie: "Vita ny fialana",
-      aBientot: "Mandrapihaona ao amin’ny SGCFC-INM.",
+      aBientot: "Mandrapihaona ao amin’ny GCFCR-INM.",
       effacerTitre: "Hamafa ny fampandrenesana rehetra ?",
       effacerMessage: "{n} fampandrenesana ho voafafa tanteraka. Tsy azo ivalozana ity asa ity.",
       toutEffacer: "Hamafa daholo",
@@ -3669,7 +3669,7 @@ export const DICTIONNAIRES = {
     },
     reinitialisation: {
       titre: "Tenimiafina vaovao",
-      intro: "Mifidiana tenimiafina vaovao ho an'ny kaontinao SGCFC-INM.",
+      intro: "Mifidiana tenimiafina vaovao ho an'ny kaontinao GCFCR-INM.",
       nouveauMotDePasse: "Tenimiafina vaovao",
       confirmer: "Avereno ny tenimiafina",
       erreurConfirmation: "Tsy mifanaraka ny tenimiafina roa.",
@@ -3792,7 +3792,7 @@ export const DICTIONNAIRES = {
     },
     utilisateurs: {
       titre: "Mpampiasa sy andraikitra",
-      sousTitre: "Kaonty SGCFC-INM, andraikitra sy sata fidirana (UC-10, RG14-RG15).",
+      sousTitre: "Kaonty GCFCR-INM, andraikitra sy sata fidirana (UC-10, RG14-RG15).",
       recherche: "Hikaroka amin’ny anarana mpampiasa, anarana, telefaona, mailaka na andraikitra…",
       chargementErreur: "Tsy afaka naka ny lisitry ny mpampiasa.",
       exportTitre: "Lisitry ny kaonty mpampiasa",
@@ -3850,7 +3850,7 @@ export const DICTIONNAIRES = {
       nouveauMotDePasseOptionnel: "Tenimiafina vaovao (avela tsy feno raha tazonina ny ankehitriny)",
       confirmerMotDePasse: "Hanamarina ny tenimiafina",
       informationsTitre: "Mombamomba ny kaonty",
-      desactiverDetail: "Tsy hahafaka hiditra amin'ny SGCFC-INM intony ny kaonty @{username}.",
+      desactiverDetail: "Tsy hahafaka hiditra amin'ny GCFCR-INM intony ny kaonty @{username}.",
       reactiverDetail: "Ho afaka hiditra indray ny kaonty @{username}.",
       roleMessage: "Hanova avy amin'ny « {ancien} » ho « {nouveau} » ny andraikitry ny kaonty @{username} (RG14).",
       supprimerTitre: "Hamafa ity kaonty ity ?",
@@ -4058,7 +4058,7 @@ export const DICTIONNAIRES = {
       sousTitre: "Tantano ny mombamomba anao, ny sarinao ary ny fiarovana ny kaontinao.",
       securite: "Fiarovana",
       informationsPersonnelles: "Mombamomba manokana",
-      infosVisibles: "Hita amin'ny mpampiasa SGCFC-INM hafa ireo (directory, hafatra).",
+      infosVisibles: "Hita amin'ny mpampiasa GCFCR-INM hafa ireo (directory, hafatra).",
       nom: "Anarana",
       prenom: "Fanampiny",
       identifiant: "Anarana mpampiasa",
@@ -4316,7 +4316,7 @@ export const DICTIONNAIRES = {
     },
     messagerie: {
       titre: "Hafatra",
-      sousTitre: "Sampana hafatra mivantana amin'ny mpampiasa hafa ny SGCFC-INM.",
+      sousTitre: "Sampana hafatra mivantana amin'ny mpampiasa hafa ny GCFCR-INM.",
       chargement: "Asy mitondra ny hafatra…",
       actualiser: "Havaozina",
       erreurChargement: "Tsy afaka nanatona ny hafatra. Mivarira indray rehefa kelisay.",
@@ -4453,8 +4453,8 @@ export const DICTIONNAIRES = {
     },
     dashboard: {
       titre: "Tabilao fitantanana",
-      sousTitreEspace: "Fitantanana SGCFC-INM · toerana {role}",
-      sousTitre: "Fitantanana SGCFC-INM · toerana {role}",
+      sousTitreEspace: "Fitantanana GCFCR-INM · toerana {role}",
+      sousTitre: "Fitantanana GCFCR-INM · toerana {role}",
       utilisateur: "mpampiasa",
       chargement: "Eo am-pakàna ny tabilao fitantanana…",
       chargementErreur: "Tsy afaka naka ny angon’ny tabilao fitantanana.",
@@ -4616,7 +4616,7 @@ export const DICTIONNAIRES = {
         surMarge: "Mihoatra",
         ecartsSignificatifs: "Fahasamihafana lehibe",
         fichier: "Tabilao_fitantanana",
-        pdfTitre: "Tabilao fitantanana SGCFC-INM",
+        pdfTitre: "Tabilao fitantanana GCFCR-INM",
         pdfSousTitre: "Tatitra fitantanana",
         tableauDeBord: "Tabilao fitantanana",
       },
@@ -4940,7 +4940,7 @@ export const DICTIONNAIRES = {
     },
     pageIntrouvable: {
       titre: "Tsy hita ny pejy",
-      message: "Tsy mifanaraka amin'ny pejy iray amin'ny SGCFC-INM ny adiresy nitady. Jereo ny rohy na miverena amin'ny tabilao fitantanana.",
+      message: "Tsy mifanaraka amin'ny pejy iray amin'ny GCFCR-INM ny adiresy nitady. Jereo ny rohy na miverena amin'ny tabilao fitantanana.",
       retourTableauDeBord: "Hiverina amin'ny tabilao fitantanana",
     },
     export: {

@@ -482,7 +482,7 @@ export default function AppLayout() {
             />
             <Box sx={{ display: { xs: "none", sm: "block" }, minWidth: 0 }}>
               <Typography sx={{ fontWeight: 800, fontSize: 13, lineHeight: 1.1, color: "#fff", letterSpacing: 0.6 }}>
-                SGCFC-INM
+                {t("app.nom")}
               </Typography>
               <Typography sx={{ fontSize: 9, lineHeight: 1.15, color: "rgba(255,255,255,0.7)", letterSpacing: 0.2 }} noWrap>
                 {t("app.organisation")}

@@ -1,5 +1,5 @@
 <#
-  Sauvegarde quotidienne de SGCE-INM (exigence NF-01)
+  Sauvegarde quotidienne de GCFCR-INM (exigence NF-01)
     1. Export Oracle Data Pump du schéma applicatif
     2. Archive du volume des médias (photos de profil)
     3. Suppression des sauvegardes plus anciennes que la durée de rétention

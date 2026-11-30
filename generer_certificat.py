@@ -1,4 +1,4 @@
-"""Génère un certificat HTTPS auto-signé pour le serveur SGCE-INM.
+"""Génère un certificat HTTPS auto-signé pour le serveur GCFCR-INM.
 
 Utilisation (depuis le dossier du projet, PowerShell) :
   docker compose run --rm --no-deps -v "${PWD}/certs:/certs" -v "${PWD}/generer_certificat.py:/tmp/gen.py:ro" --entrypoint python backend /tmp/gen.py 192.168.1.10 sgce-inm.local

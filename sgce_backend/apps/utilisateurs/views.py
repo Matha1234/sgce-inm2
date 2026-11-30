@@ -183,7 +183,7 @@ class DemandeReinitialisationMotDePasseView(APIView):
         message_texte = (
             f"Bonjour {prenom},\n\n"
             "Vous avez demandé la réinitialisation de votre mot de passe "
-            "pour le système SGCFC-INM.\n\n"
+            "pour le système GCFCR-INM.\n\n"
             "Cliquez sur le bouton « Choisir un nouveau mot de passe » "
             f"ou copiez ce lien dans votre navigateur :\n{lien}\n\n"
             "Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.\n"
@@ -202,7 +202,7 @@ class DemandeReinitialisationMotDePasseView(APIView):
             f"<h2 style=\"margin:0 0 8px;color:#0d3c73;font-size:20px;\">"
             f"Réinitialisation de votre mot de passe</h2>"
             f"<p style=\"color:#7a1f2b;font-size:13px;font-weight:700;margin:0 0 20px;\">"
-            f"Système SGCFC-INM — Imprimerie Nationale de Madagascar</p>"
+            f"Système GCFCR-INM — Imprimerie Nationale de Madagascar</p>"
             f"<p style=\"color:#334155;font-size:14px;line-height:1.6;\">"
             f"Bonjour {prenom},</p>"
             f"<p style=\"color:#334155;font-size:14px;line-height:1.6;\">"
@@ -228,7 +228,7 @@ class DemandeReinitialisationMotDePasseView(APIView):
         from_email = settings.DEFAULT_FROM_EMAIL or settings.EMAIL_HOST_USER or None
         try:
             send_mail(
-                subject="Réinitialisation de votre mot de passe SGCFC-INM",
+                subject="Réinitialisation de votre mot de passe GCFCR-INM",
                 message=message_texte,
                 from_email=from_email,
                 recipient_list=[utilisateur.email],

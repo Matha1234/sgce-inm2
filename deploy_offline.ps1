@@ -1,5 +1,5 @@
 # ============================================================
-# Deploiement hors ligne SGCE-INM
+# Deploiement hors ligne GCFCR-INM
 #
 # A utiliser quand le reseau est trop lent/instable pour un
 # `docker compose build` classique (telechargements pip/npm).

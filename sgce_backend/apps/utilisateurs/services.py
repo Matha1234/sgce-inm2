@@ -88,7 +88,7 @@ def _gabarit_html(titre, prenom, paragraphes, bouton_label=None, bouton_url=None
         <tr><td style="padding:32px;">
           <h2 style="margin:0 0 8px;color:#0d3c73;font-size:20px;">{html.escape(titre)}</h2>
           <p style="color:#7a1f2b;font-size:13px;font-weight:700;margin:0 0 20px;">
-            Système SGCFC-INM — Imprimerie Nationale de Madagascar
+            Système GCFCR-INM — Imprimerie Nationale de Madagascar
           </p>
           <p style="color:#334155;font-size:14px;line-height:1.6;">
             Bonjour {html.escape(prenom)},
@@ -97,7 +97,7 @@ def _gabarit_html(titre, prenom, paragraphes, bouton_label=None, bouton_url=None
           {bouton}
           <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0;">
           <p style="color:#94a3b8;font-size:11px;margin:0;">
-            © SGCFC-INM — Imprimerie Nationale de Madagascar
+            © GCFCR-INM — Imprimerie Nationale de Madagascar
           </p>
         </td></tr>
       </table>
@@ -122,10 +122,10 @@ def envoyer_identifiants_nouveau_compte(utilisateur, mot_de_passe_clair):
     prenom = utilisateur.first_name or identifiant
     lien = f"{_frontend()}/login?nouveau=1"
 
-    sujet = "Vos identifiants SGCFC-INM"
+    sujet = "Vos identifiants GCFCR-INM"
     texte = (
         f"Bonjour {prenom},\n\n"
-        f"Un compte a été créé pour vous sur le système SGCFC-INM.\n\n"
+        f"Un compte a été créé pour vous sur le système GCFCR-INM.\n\n"
         f"Rôle : {role}\n"
         f"Identifiant : {identifiant}\n"
         f"Mot de passe : {mot_de_passe_clair}\n\n"
@@ -134,7 +134,7 @@ def envoyer_identifiants_nouveau_compte(utilisateur, mot_de_passe_clair):
         f"— Imprimerie Nationale de Madagascar"
     )
     html_msg = _gabarit_html(
-        "Bienvenue sur SGCFC-INM",
+        "Bienvenue sur GCFCR-INM",
         prenom,
         [
             "Un compte a été créé pour vous. Voici vos identifiants :",
@@ -184,11 +184,11 @@ def notifier_modifications_compte(utilisateur, changements):
         _, nouveau = changements["is_active"]
         if nouveau:
             lignes.append(
-                "Votre compte a été réactivé. Vous pouvez à nouveau vous connecter au SGCFC-INM."
+                "Votre compte a été réactivé. Vous pouvez à nouveau vous connecter au GCFCR-INM."
             )
         else:
             lignes.append(
-                "Votre compte a été désactivé. Vous ne pouvez plus vous connecter au SGCFC-INM. "
+                "Votre compte a été désactivé. Vous ne pouvez plus vous connecter au GCFCR-INM. "
                 "Contactez un administrateur si besoin."
             )
 
@@ -217,7 +217,7 @@ def notifier_modifications_compte(utilisateur, changements):
     if not lignes:
         return
 
-    sujet = "Modification de votre compte SGCFC-INM"
+    sujet = "Modification de votre compte GCFCR-INM"
     texte = f"Bonjour {prenom},\n\n" + "\n".join(lignes) + "\n\n— Imprimerie Nationale de Madagascar"
     html_msg = _gabarit_html(
         "Modification de votre compte",
@@ -245,9 +245,9 @@ def notifier_suppression_compte(utilisateur):
     identifiant = utilisateur.username
     role = _libelle_role(utilisateur)
 
-    sujet = "Suppression de votre compte SGCFC-INM"
+    sujet = "Suppression de votre compte GCFCR-INM"
     lignes = [
-        f"Votre compte « {identifiant} » (rôle : {role}) a été supprimé du système SGCFC-INM.",
+        f"Votre compte « {identifiant} » (rôle : {role}) a été supprimé du système GCFCR-INM.",
         "Vous ne pouvez plus vous connecter avec cet identifiant.",
         "Si vous pensez qu'il s'agit d'une erreur, contactez un administrateur de l'Imprimerie Nationale.",
     ]

@@ -21,7 +21,7 @@ import { langueEnregistree, localeEnregistree } from "../i18n/formatters";
 export const COULEUR = [21, 101, 192]; // #1565c0 — bleu INM
 export const COULEUR_HEX = "#1565c0";
 export const ORGANISME = "REPUBLIQUE DE MADAGASCAR";
-export const ORGANISME_SOUS = "Imprimerie Nationale — SGCFC-INM";
+export const ORGANISME_SOUS = "Imprimerie Nationale — GCFCR-INM";
 const RATIO_LOGO = 265 / 90; // largeur / hauteur (265×90 px)
 
 // ---- CACHE DU LOGO (base64 + Uint8Array) -----------------------------------
@@ -117,7 +117,7 @@ export async function exporterPDF({
       doc.line(M, 286, L - M, 286);
       doc.setFontSize(6.5);
       doc.setTextColor(130, 130, 130);
-      doc.text("IMPRIMERIE NATIONALE — SGCFC-INM", M, 290);
+      doc.text("IMPRIMERIE NATIONALE — GCFCR-INM", M, 290);
       doc.text(`${mentionPage} ${i} / ${total}`, L - M, 290, { align: "right" });
       doc.text(MAINTENANT_DOCUMENT(), M, 293);
     }
@@ -136,7 +136,7 @@ export async function exporterPDF({
   doc.text("Imprimerie Nationale", L - M, 19, { align: "right" });
   doc.setFontSize(7);
   doc.setTextColor(130, 130, 130);
-  doc.text("SGCFC-INM — Système de Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient", L - M, 24, { align: "right" });
+  doc.text("GCFCR-INM — Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale", L - M, 24, { align: "right" });
   doc.setDrawColor(...COULEUR);
   doc.setLineWidth(0.6);
   doc.line(M, 29, L - M, 29);
@@ -257,7 +257,7 @@ export async function exporterPDF({
 export async function exporterExcel({ fichier, feuilles }) {
   const ExcelJS = (await import("exceljs")).default;
   const classeur = new ExcelJS.Workbook();
-  classeur.creator = "SGCFC-INM — Imprimerie Nationale";
+  classeur.creator = "GCFCR-INM — Imprimerie Nationale";
   classeur.created = new Date();
 
   const { dataUrl } = await _chargerLogo();
@@ -305,7 +305,7 @@ export async function exporterExcel({ fichier, feuilles }) {
     // Ligne 3 : titre du document merged
     ws.mergeCells(`A3:${dCol}3`);
     const c3 = ws.getCell("A3");
-    c3.value = feuille.titre || "SGCFC";
+    c3.value = feuille.titre || "GCFCR";
     c3.font = { name: "Calibri", size: 14, bold: true, color: { argb: COULEUR_HEX.replace("#", "") } };
     c3.alignment = { horizontal: "center", vertical: "middle" };
     ws.getRow(3).height = 22;
@@ -505,7 +505,7 @@ export async function exporterWord({
 
   // ── Document
   const doc = new Document({
-    creator: "SGCFC-INM — Imprimerie Nationale",
+    creator: "GCFCR-INM — Imprimerie Nationale",
     styles: {
       default: {
         document: {
@@ -564,7 +564,7 @@ export async function exporterWord({
                   top: { style: BorderStyle.SINGLE, size: 4, color: "D2D8E2" },
                 },
                 children: [
-                  new TextRun({ text: "IMPRIMERIE NATIONALE — SGCFC-INM  |  ", size: 16, color: "999999", font: "Calibri" }),
+                  new TextRun({ text: "IMPRIMERIE NATIONALE — GCFCR-INM  |  ", size: 16, color: "999999", font: "Calibri" }),
                   new TextRun({ text: `${libelleExport("export.page", "Page")} `, size: 16, color: "999999", font: "Calibri" }),
                   new TextRun({ children: [PageNumber.CURRENT], size: 16, color: "999999", font: "Calibri" }),
                   new TextRun({ text: ` ${libelleExport("export.sur", "sur")} `, size: 16, color: "999999", font: "Calibri" }),

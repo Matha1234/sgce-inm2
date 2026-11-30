@@ -1,5 +1,5 @@
 # ════════════════════════════════════════════════════════════════
-# SCRIPT DE DÉPLOIEMENT DOCKER - SGCE-INM
+# SCRIPT DE DÉPLOIEMENT DOCKER - GCFCR-INM
 # À placer dans: K:\STAGE M2 IMPRIMERIE NATIONNALE\ProjetINM\sgce-inm\deploy.ps1
 # 
 # Utilisation:
@@ -176,7 +176,7 @@ function Rebuild-Images {
 function Show-Help {
     Write-Host ""
     Write-Host "╔════════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-    Write-Host "║       SCRIPT DE DÉPLOIEMENT DOCKER - SGCE-INM                 ║" -ForegroundColor Cyan
+    Write-Host "║       SCRIPT DE DÉPLOIEMENT DOCKER - GCFCR-INM                 ║" -ForegroundColor Cyan
     Write-Host "╚════════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "UTILISATION:" -ForegroundColor Yellow
@@ -206,7 +206,7 @@ function Show-Help {
 Clear-Host
 Write-Host ""
 Write-Host "╔════════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║       SGCE-INM Docker Deployment Manager v1.0                 ║" -ForegroundColor Cyan
+Write-Host "║       GCFCR-INM Docker Deployment Manager v1.0                ║" -ForegroundColor Cyan
 Write-Host "╚════════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
 Write-Host ""
 

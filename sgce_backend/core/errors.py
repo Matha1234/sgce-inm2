@@ -1,7 +1,7 @@
 """
 Traduction des erreurs métier en réponses HTTP normalisées.
 
-Le SGCE place ses règles de gestion dans les modèles (RG16, RG23, RG24, RG27,
+Le GCFCR place ses règles de gestion dans les modèles (RG16, RG23, RG24, RG27,
 RG36...) : elles s'expriment donc par ``django.core.exceptions.ValidationError``
 levées depuis ``full_clean()`` ou ``save()``. Or le gestionnaire par défaut de
 DRF ne convertit que ses propres exceptions : un ``ValidationError`` django
