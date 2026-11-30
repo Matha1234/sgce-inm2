@@ -37,7 +37,7 @@ from difflib import SequenceMatcher
 import unicodedata
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 
 from .models import (
@@ -87,14 +87,40 @@ def generer_dossier_fabrication(devis):
 
     Retourne le dossier créé, ou le dossier déjà existant (idempotent,
     RG5 : une seule fois par commande).
-    """
-    commande = devis.commande
-    if hasattr(commande, "dossier_fabrication"):
-        return commande.dossier_fabrication
 
+    Concurrence (P1) : le test d'existence était fait AVANT l'ouverture de la
+    transaction, sur l'instance `devis.commande` éventuellement périmée. Deux
+    validations simultanées pouvaient donc toutes deux le croire absent, puis
+    créer deux dossiers : la seconde écriture violait la contrainte OneToOne
+    (500) au lieu de renvoyer le dossier déjà créé. La commande est désormais
+    verrouillée (select_for_update) et l'existence est revérifiée APRÈS le
+    verrou, dans la transaction. Le savepoint interne rattrape le cas résiduel
+    où la base ne sérialise pas les deux insertions (SQLite notamment) : le
+    perdant relit le dossier du gagnant au lieu d'échouer.
+    """
     with transaction.atomic():
+        # Verrou de ligne compatible Oracle (jamais .first() : LIMIT/OFFSET
+        # n'est pas supporte avec FOR UPDATE).
+        commande = Commande.objects.select_for_update().get(pk=devis.commande_id)
+        devis.commande = commande
+
+        dossier_existant = DossierFabrication.objects.filter(
+            commande_id=commande.pk
+        ).first()
+        if dossier_existant is not None:
+            return dossier_existant
+
         atelier = _choisir_atelier_le_moins_charge()
-        dossier = DossierFabrication.objects.create(commande=commande, atelier=atelier)
+        try:
+            with transaction.atomic():
+                dossier = DossierFabrication.objects.create(
+                    commande=commande, atelier=atelier
+                )
+        except IntegrityError:
+            # Course residuelle (base sans verrou de ligne effectif) : le
+            # gagnant a cree le dossier entre notre verification et notre
+            # insertion. On renvoie SON dossier, sans dupliquer ni reserver.
+            return DossierFabrication.objects.get(commande_id=commande.pk)
 
         # Correctif de coherence (meme logique que DossierFabricationSerializer
         # cote creation manuelle) : Commande.atelier (texte, utilise par le

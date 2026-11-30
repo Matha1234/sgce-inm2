@@ -7,8 +7,10 @@ Deux modes (RG20) :
 """
 
 import os
+import tempfile
 
 from django.conf import settings
+from django.utils import timezone
 
 from apps.commandes.models import Devis
 
@@ -54,9 +56,71 @@ def _charger_modele(chemin):
     return joblib.load(chemin)
 
 
+def _metriques_erreur(previsions, reels):
+    """MAE et MAPE (%), calculees sans dependance supplementaire."""
+    import numpy as np
+
+    prev = np.asarray(previsions, dtype=float)
+    reel = np.asarray(reels, dtype=float)
+    mae = float(np.mean(np.abs(prev - reel)))
+    masque = reel != 0
+    mape = (
+        float(np.mean(np.abs((prev[masque] - reel[masque]) / reel[masque])) * 100)
+        if bool(masque.any())
+        else None
+    )
+    return mae, mape
+
+
+def _preparer_artefact(joblib, contenu):
+    """Ecrit un artefact dans un fichier temporaire et retourne son chemin."""
+    descripteur, temporaire = tempfile.mkstemp(
+        dir=MODEL_DIR, prefix=".modele-", suffix=".joblib"
+    )
+    os.close(descripteur)
+    try:
+        joblib.dump(contenu, temporaire)
+    except Exception:
+        if os.path.exists(temporaire):
+            os.remove(temporaire)
+        raise
+    return temporaire
+
+
+def _publier_modeles(joblib, contenus, chemins):
+    """
+    Prepare TOUS les artefacts avant d'en publier un seul, puis les renomme
+    atomiquement (os.replace). Un echec de serialisation laisse donc l'ensemble
+    des modeles actifs intact ; un echec de renommage ne peut concerner qu'un
+    fichier deja complet, jamais un joblib tronque.
+    """
+    temporaires = []
+    try:
+        for contenu in contenus:
+            temporaires.append(_preparer_artefact(joblib, contenu))
+        for temporaire, chemin in zip(temporaires, chemins):
+            os.replace(temporaire, chemin)
+        temporaires = []
+    finally:
+        for temporaire in temporaires:
+            if os.path.exists(temporaire):
+                os.remove(temporaire)
+
+
 def entrainer_modele():
-    """Entraine les modeles XGBoost (prix et duree)."""
+    """
+    Entraine les modeles XGBoost (prix et duree) et publie les artefacts.
+
+    Robustesse (Module 14) :
+      - les metriques sont mesurees sur un echantillon de validation (holdout
+        deterministe, 20 %) avant le reentrainement final sur tout l'historique ;
+      - les deux fichiers sont ecrits en temporaire puis renommes atomiquement :
+        un echec de fit ou d'ecriture laisse le modele actif intact ;
+      - la reponse expose version, date, volumes et MAE/MAPE pour rendre la
+        qualite du modele verifiable sans changer l'API de prediction.
+    """
     import joblib
+    import numpy as np
     import pandas as pd
     from xgboost import XGBRegressor
 
@@ -72,17 +136,83 @@ def entrainer_modele():
 
     y_prix = df["prix_revient"]
     y_duree = df["duree_production"]
-    X = pd.get_dummies(df[["type_document", "quantite", "atelier"]], columns=["type_document", "atelier"])
+    X = pd.get_dummies(
+        df[["type_document", "quantite", "atelier"]],
+        columns=["type_document", "atelier"],
+    )
 
-    modele_prix = XGBRegressor(n_estimators=50, max_depth=4, random_state=42)
-    modele_duree = XGBRegressor(n_estimators=50, max_depth=4, random_state=42)
-    modele_prix.fit(X, y_prix)
-    modele_duree.fit(X, y_duree)
+    # Holdout deterministe : 20 % (au moins 1, au plus n-1) pour mesurer la
+    # qualite sur des donnees non vues, puis reentrainement sur tout.
+    indices = np.arange(len(df))
+    np.random.RandomState(42).shuffle(indices)
+    nb_validation = min(max(1, int(round(len(df) * 0.2))), len(df) - 1)
+    idx_validation = indices[:nb_validation]
+    idx_entrainement = indices[nb_validation:]
 
-    joblib.dump({"modele": modele_prix, "colonnes": list(X.columns)}, MODEL_PATH_PRIX)
-    joblib.dump({"modele": modele_duree, "colonnes": list(X.columns)}, MODEL_PATH_DUREE)
+    try:
+        modele_prix_eval = XGBRegressor(
+            n_estimators=50, max_depth=4, random_state=42
+        )
+        modele_duree_eval = XGBRegressor(
+            n_estimators=50, max_depth=4, random_state=42
+        )
+        modele_prix_eval.fit(X.iloc[idx_entrainement], y_prix.iloc[idx_entrainement])
+        modele_duree_eval.fit(X.iloc[idx_entrainement], y_duree.iloc[idx_entrainement])
 
-    return {"entraine": True, "nb_exemples": len(df)}
+        mae_prix, mape_prix = _metriques_erreur(
+            modele_prix_eval.predict(X.iloc[idx_validation]),
+            y_prix.iloc[idx_validation],
+        )
+        mae_duree, mape_duree = _metriques_erreur(
+            modele_duree_eval.predict(X.iloc[idx_validation]),
+            y_duree.iloc[idx_validation],
+        )
+
+        modele_prix = XGBRegressor(n_estimators=50, max_depth=4, random_state=42)
+        modele_duree = XGBRegressor(n_estimators=50, max_depth=4, random_state=42)
+        modele_prix.fit(X, y_prix)
+        modele_duree.fit(X, y_duree)
+
+        date_entrainement = timezone.now().isoformat()
+        metriques = {
+            "nb_entrainement": int(len(idx_entrainement)),
+            "nb_validation": int(len(idx_validation)),
+            "mae_prix": round(mae_prix, 2),
+            "mape_prix": round(mape_prix, 2) if mape_prix is not None else None,
+            "mae_duree": round(mae_duree, 2),
+            "mape_duree": round(mape_duree, 2) if mape_duree is not None else None,
+        }
+        commun = {
+            "version": "xgboost-v1",
+            "date_entrainement": date_entrainement,
+            "nb_exemples": len(df),
+            "metriques": metriques,
+            "colonnes": list(X.columns),
+        }
+        _publier_modeles(
+            joblib,
+            [
+                {**commun, "modele": modele_prix},
+                {**commun, "modele": modele_duree},
+            ],
+            [MODEL_PATH_PRIX, MODEL_PATH_DUREE],
+        )
+    except Exception as exc:  # noqa: BLE001 - l'ancien modele doit rester actif
+        # Aucun fichier actif n'a ete remplace avant la reussite des deux
+        # ecritures : le modele precedent continue de servir les predictions.
+        return {
+            "entraine": False,
+            "raison": f"Entrainement echoue, modele precedent conserve : {exc}",
+            "nb_exemples": len(df),
+        }
+
+    return {
+        "entraine": True,
+        "nb_exemples": len(df),
+        "version_modele": "xgboost-v1",
+        "date_entrainement": date_entrainement,
+        **metriques,
+    }
 
 
 def predire_cout(type_document, quantite, atelier):

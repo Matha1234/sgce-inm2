@@ -1,5 +1,5 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
@@ -464,6 +464,37 @@ class DevisListCreateView(generics.ListCreateAPIView):
         # projection pluriannuelle sont ecrits dans une seule transaction. Sans
         # cela, un echec en cours de route laissait en base un devis orphelin
         # avec ses LigneDevis mais sans aucun detail (RG39).
+        #
+        # P1 (concurrence) : le controle « un seul devis par commande » du
+        # serializer s'execute avant la transaction. On verrouille la commande
+        # et on reverifie ici, sous verrou, pour que deux creations simultanees
+        # ne se soldent pas par une IntegrityError (OneToOne) en 500.
+        commande_verrouillee = serializer.validated_data.get("commande")
+        if commande_verrouillee is not None:
+            commande_verrouillee = Commande.objects.select_for_update().get(
+                pk=commande_verrouillee.pk
+            )
+            if commande_verrouillee.statut in (
+                Commande.Statut.ANNULEE,
+                Commande.Statut.LIVREE,
+            ):
+                raise DRFValidationError(
+                    {
+                        "commande": (
+                            "Aucun devis ne peut être créé pour une commande "
+                            "annulée ou déjà livrée."
+                        )
+                    }
+                )
+            if Devis.objects.filter(commande_id=commande_verrouillee.pk).exists():
+                raise DRFValidationError(
+                    {
+                        "commande": (
+                            "Cette commande dispose déjà d'un devis (RG3)."
+                        )
+                    }
+                )
+
         produit_catalogue = serializer.validated_data.get("produit_catalogue")
         prix_revient_kwargs = {}
 
@@ -475,7 +506,19 @@ class DevisListCreateView(generics.ListCreateAPIView):
             resultat = produit_catalogue.calculer_prix_revient(commande.quantite)
             prix_revient_kwargs["prix_revient"] = resultat["prix_revient"]
 
-        devis = serializer.save(**prix_revient_kwargs)
+        try:
+            with transaction.atomic():
+                devis = serializer.save(**prix_revient_kwargs)
+        except IntegrityError:
+            # Course residuelle (base sans verrou de ligne effectif) : la
+            # contrainte OneToOne a fait son travail, on renvoie un 400 lisible.
+            raise DRFValidationError(
+                {
+                    "commande": (
+                        "Cette commande dispose déjà d'un devis (RG3)."
+                    )
+                }
+            )
 
         # RG36 (correction Ecart A) : a la creation d'un devis catalogue, le
         # prix de revient vient d'etre calcule ci-dessus ; le prix de vente saisi
@@ -571,21 +614,70 @@ class DevisDetailView(generics.RetrieveUpdateAPIView):
         return contexte
 
     def perform_update(self, serializer):
+        # Etat AVANT l'ecriture : distingue une premiere validation d'une simple
+        # reconfirmation (PATCH valide=True sans changement).
+        etait_valide = bool(
+            serializer.instance is not None and serializer.instance.valide
+        )
         try:
             with transaction.atomic():
+                # P1 : verrouille la commande avant toute ecriture. Deux
+                # validations simultanees du meme devis, ou deux devis d'une
+                # meme commande, ne peuvent plus lire un statut perime puis
+                # ecraser mutuellement la transition (ni creer deux dossiers).
+                commande = Commande.objects.select_for_update().get(
+                    pk=serializer.instance.commande_id
+                )
+
                 devis = serializer.save()
+                devis.commande = commande
+
                 if not devis.valide:
                     return
 
-                if not devis.valide_par:
+                if not devis.valide_par_id:
                     devis.valide_par = self.request.user
                     devis.save(update_fields=["valide_par"])
 
+                if commande.statut == Commande.Statut.ANNULEE:
+                    raise DRFValidationError(
+                        {
+                            "statut": (
+                                "Cette commande est annulée : son devis ne peut "
+                                "plus être validé (RG4/RG5)."
+                            )
+                        }
+                    )
+
+                if not etait_valide:
+                    # Une premiere validation ne peut engager que la phase de
+                    # devis. Accepter EN_PRODUCTION / LIVREE ferait regresser le
+                    # statut vers VALIDEE et reouvrirait une commande deja
+                    # engagee ou remise.
+                    if commande.statut not in (
+                        Commande.Statut.EN_ATTENTE,
+                        Commande.Statut.DEVIS,
+                        Commande.Statut.VALIDEE,
+                    ):
+                        raise DRFValidationError(
+                            {
+                                "statut": (
+                                    "Une commande au statut "
+                                    f"« {commande.get_statut_display()} » ne peut "
+                                    "pas être validée par ce devis."
+                                )
+                            }
+                        )
                 # RG5 : la commande devient VALIDEE. On passe par save() et non
                 # queryset.update() : ce dernier ne déclenche ni pre_save ni
                 # post_save, et la notification automatique RG18 était perdue.
-                commande = devis.commande
-                if commande.statut != Commande.Statut.VALIDEE:
+                # Une reconfirmation ne fait jamais reculer un statut deja
+                # avance (EN_PRODUCTION / LIVREE) : elle est strictement
+                # idempotente.
+                if commande.statut in (
+                    Commande.Statut.EN_ATTENTE,
+                    Commande.Statut.DEVIS,
+                ):
                     commande.statut = Commande.Statut.VALIDEE
                     commande.save(update_fields=["statut"])
 

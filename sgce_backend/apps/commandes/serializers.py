@@ -748,6 +748,58 @@ class DevisSerializer(serializers.ModelSerializer):
         nomenclature du produit ; un devis hors catalogue doit fournir son
         prix de revient explicitement.
         """
+        commande = attrs.get("commande", getattr(self.instance, "commande", None))
+
+        # P1 : la validation d'un devis declenche le statut VALIDEE et la
+        # generation du dossier (RG4/RG5). Elle ne doit donc passer que par
+        # l'acte de validation (DevisDetailView), jamais par la creation d'un
+        # devis deja marque valide : ce chemin creait un devis engage sans
+        # dossier, sans reservation et sans transition de commande.
+        if self.instance is None:
+            if attrs.get("valide") is True:
+                raise serializers.ValidationError(
+                    {
+                        "valide": (
+                            "Un devis ne peut pas être créé déjà validé : créez-le "
+                            "comme brouillon, puis validez-le (RG4/RG5/RG16)."
+                        )
+                    }
+                )
+            if commande is not None:
+                if commande.statut in (
+                    Commande.Statut.ANNULEE,
+                    Commande.Statut.LIVREE,
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "commande": (
+                                "Aucun devis ne peut être créé pour une commande "
+                                "annulée ou déjà livrée."
+                            )
+                        }
+                    )
+                if Devis.objects.filter(commande_id=commande.pk).exists():
+                    raise serializers.ValidationError(
+                        {
+                            "commande": (
+                                "Cette commande dispose déjà d'un devis : "
+                                "modifiez le devis existant plutôt que d'en créer "
+                                "un second (RG3)."
+                            )
+                        }
+                    )
+        elif "commande" in attrs and attrs["commande"].pk != self.instance.commande_id:
+            # OneToOne : changer la commande d'un devis existant reviendrait a
+            # detacher le chiffrage de la commande engagee (RG3/RG16).
+            raise serializers.ValidationError(
+                {
+                    "commande": (
+                        "La commande d'un devis ne peut pas être remplacée ; "
+                        "créez un nouveau devis pour une autre commande."
+                    )
+                }
+            )
+
         produit_catalogue = attrs.get(
             "produit_catalogue", getattr(self.instance, "produit_catalogue", None)
         )
@@ -1102,10 +1154,42 @@ class DossierFabricationSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        dossier = super().create(validated_data)
-        self._synchroniser_atelier_commande(dossier)
-        self._synchroniser_statut_commande(dossier)
-        return dossier
+        # P1 (concurrence) : le test « deja un dossier » de validate() porte sur
+        # une instance Commande potentiellement perimee. Deux creations
+        # manuelles simultanees pouvaient donc toutes deux passer, puis violer
+        # la contrainte OneToOne (500). On verrouille la commande et on
+        # reverifie sous verrou, dans la meme transaction que l'insertion.
+        commande = validated_data.get("commande")
+        try:
+            with transaction.atomic():
+                if commande is not None:
+                    Commande.objects.select_for_update().get(pk=commande.pk)
+                    if DossierFabrication.objects.filter(
+                        commande_id=commande.pk
+                    ).exists():
+                        raise serializers.ValidationError(
+                            {
+                                "commande": (
+                                    "Cette commande dispose déjà d'un dossier de "
+                                    "fabrication (RG5)."
+                                )
+                            }
+                        )
+                dossier = super().create(validated_data)
+                self._synchroniser_atelier_commande(dossier)
+                self._synchroniser_statut_commande(dossier)
+                return dossier
+        except IntegrityError:
+            # Course residuelle (base sans verrou effectif) : la contrainte
+            # unique a fait son travail, on renvoie un 400 lisible.
+            raise serializers.ValidationError(
+                {
+                    "commande": (
+                        "Cette commande dispose déjà d'un dossier de fabrication "
+                        "(RG5)."
+                    )
+                }
+            )
 
     def update(self, instance, validated_data):
         dossier = super().update(instance, validated_data)

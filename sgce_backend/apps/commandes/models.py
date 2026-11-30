@@ -2,7 +2,7 @@ from django.conf import settings
 from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 
@@ -35,14 +35,40 @@ class SequenceCounter(models.Model):
 
     @classmethod
     def prochain(cls, cle):
-        with transaction.atomic():
-            compteur, _ = cls.objects.select_for_update().get_or_create(
-                cle=cle, defaults={"valeur": 0}
-            )
-            compteur.valeur = F("valeur") + 1
-            compteur.save(update_fields=["valeur"])
-            compteur.refresh_from_db(fields=["valeur"])
-            return compteur.valeur
+        """
+        Retourne la valeur suivante du compteur `cle`.
+
+        Deux garanties distinctes sont necessaires :
+          - la ligne existante est verrouillee (select_for_update) puis
+            incrementee par F("valeur") + 1 : deux increments concurrents ne
+            peuvent pas lire la meme valeur ;
+          - la PREMIERE creation est elle aussi concurrente : deux transactions
+            peuvent ne rien trouver puis inserer la meme `cle`, et l'une des
+            deux echoue sur la contrainte unique. L'ancien code laissait cette
+            IntegrityError remonter. On reessaie alors : la ligne creee par le
+            gagnant est desormais visible et sera incrementee normalement.
+
+        Chaque tentative est un atomic imbrique (savepoint) : une IntegrityError
+        attrapee ne casse pas la transaction de l'appelant (Commande.save peut
+        etre appele dans une transaction plus large).
+        """
+        dernieres_tentatives = 5
+        for tentative in range(dernieres_tentatives):
+            try:
+                with transaction.atomic():
+                    compteur, _ = cls.objects.select_for_update().get_or_create(
+                        cle=cle, defaults={"valeur": 0}
+                    )
+                    compteur.valeur = F("valeur") + 1
+                    compteur.save(update_fields=["valeur"])
+                    compteur.refresh_from_db(fields=["valeur"])
+                    return compteur.valeur
+            except IntegrityError:
+                # Course sur la creation initiale : la ligne existe maintenant
+                # (ou une autre transaction est en train de la creer). On
+                # reessaie, sans jamais renvoyer un numero en double.
+                if tentative == dernieres_tentatives - 1:
+                    raise
 
 
 class OrganismeClient(models.Model):
