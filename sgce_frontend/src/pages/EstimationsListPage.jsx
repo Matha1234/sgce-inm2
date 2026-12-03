@@ -8,7 +8,7 @@ import PsychologyIcon from "@mui/icons-material/Psychology";
 import CalculateOutlinedIcon from "@mui/icons-material/CalculateOutlined";
 import ModelTrainingIcon from "@mui/icons-material/ModelTraining";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useSelector } from "react-redux";
 
 import { entrainerModele, estimerCout, listerEstimations } from "../api/iaApi";
@@ -52,10 +52,15 @@ function formaterDateHeureEstimation(v, locale) {
 const LIBELLES_METHODE = {
   XGBOOST: "XGBoost",
   HEURISTIQUE: "Heuristique",
+  CATALOGUE: "Catalogue",
 };
 
 export default function EstimationsListPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // Lien depuis le détail d'une commande sans estimation : la liste est
+  // restreinte aux estimations de cette commande via ?commande=<id>.
+  const filtreCommande = searchParams.get("commande") || "";
   const { t, tRef, locale } = useLangue();
   const { utilisateur } = useSelector((state) => state.auth);
   const { afficherSucces } = useNotifier();
@@ -94,6 +99,7 @@ export default function EstimationsListPage() {
     setErreur("");
     const params = {};
     if (filtreMethode) params.methode = filtreMethode;
+    if (filtreCommande) params.commande = filtreCommande;
     return listerEstimations(params)
       .then((d) => {
         if (demande === demandeListe.current) setEstimations(normaliser(d));
@@ -106,13 +112,14 @@ export default function EstimationsListPage() {
       .finally(() => {
         if (demande === demandeListe.current) setChargement(false);
       });
-  }, [filtreMethode, t]);
+  }, [filtreMethode, filtreCommande, t]);
 
   useEffect(() => {
     let actif = true;
     const demande = ++demandeListe.current;
     const params = {};
     if (filtreMethode) params.methode = filtreMethode;
+    if (filtreCommande) params.commande = filtreCommande;
     listerEstimations(params)
       .then((d) => {
         if (actif && demande === demandeListe.current) setEstimations(normaliser(d));
@@ -129,7 +136,7 @@ export default function EstimationsListPage() {
       actif = false;
       if (demande === demandeListe.current) demandeListe.current += 1;
     };
-  }, [filtreMethode, t]);
+  }, [filtreMethode, filtreCommande, t]);
 
   const gererEstimationVolée = async (evenement) => {
     evenement.preventDefault();
@@ -240,6 +247,15 @@ export default function EstimationsListPage() {
       {erreurExport && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErreurExport("")}>
           {erreurExport}
+        </Alert>
+      )}
+      {filtreCommande && (
+        <Alert
+          severity="info"
+          sx={{ mb: 2 }}
+          onClose={() => navigate("/estimations")}
+        >
+          {t("estimations.commandeFiltre", { id: filtreCommande })}
         </Alert>
       )}
 
@@ -427,6 +443,7 @@ export default function EstimationsListPage() {
           <MenuItem value="">{t("estimations.toutesMethodes")}</MenuItem>
           <MenuItem value="XGBOOST">{tRef("methodesEstimation", "XGBOOST", LIBELLES_METHODE)}</MenuItem>
           <MenuItem value="HEURISTIQUE">{tRef("methodesEstimation", "HEURISTIQUE", LIBELLES_METHODE)}</MenuItem>
+          <MenuItem value="CATALOGUE">{tRef("methodesEstimation", "CATALOGUE", LIBELLES_METHODE)}</MenuItem>
         </TextField>
         <BoutonExport
           libelle={t("commun.exporter")}

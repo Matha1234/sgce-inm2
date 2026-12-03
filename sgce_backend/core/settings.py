@@ -9,6 +9,13 @@ SECRET_KEY = config('SECRET_KEY')
 DEBUG = config('DEBUG', default=True, cast=bool)
 ALLOWED_HOSTS = [h.strip() for h in config('ALLOWED_HOSTS', default='localhost,127.0.0.1').split(',') if h.strip()]
 
+# Durée d'une journée ouvrée, exprimée en minutes. Sert uniquement à convertir
+# le temps de fabrication calculé depuis les opérations du catalogue en jours
+# (champ Devis.duree_production). Convention par défaut : 8 heures. Cette
+# valeur est purement une unité de conversion : elle ne crée aucune durée
+# forfaitaire et ne modifie pas les temps saisis dans le catalogue.
+DUREE_JOUR_TRAVAIL_MINUTES = config('DUREE_JOUR_TRAVAIL_MINUTES', default=480, cast=int)
+
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -125,16 +132,11 @@ MEDIA_ROOT = BASE_DIR / 'media'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ── Checks système ───────────────────────────────────────────────────────
-# W036 : « Oracle does not support unique constraints with conditions ».
-# La contrainte conditionnelle uniq_client_nif_par_organisme (Module 12)
-# est voulue : elle enforce l'unicite (organisme, NIF) en base sur les
-# backends qui supportent les index partiels (dev/CI) et n'est
-# volontairement un no-op que sur Oracle, ou le serializer ClientSerializer
-# porte la meme regle (verification normalisee scopee a l'organisme, spec
-# §6/§8). Une cle unique composite simple etait impossible sur Oracle : elle
-# refuserait plusieurs clients sans NIF dans un meme organisme (ORA-00001,
-# verifie en test). Silence attendu, conforme au HINT de Django.
-SILENCED_SYSTEM_CHECKS = ['models.W036']
+# La correction Oracle du Module 12 n'utilise plus de contrainte
+# conditionnelle : l'unicité NIF/STAT est portée par un index unique
+# fonctionnel (migration commandes.0019), compatible avec Oracle qui ne gère
+# pas les index partiels. Aucun W036 n'est donc plus attendu ; il n'est plus
+# masqué, afin que toute future contrainte conditionnelle soit signalée.
 
 # ── CORS ─────────────────────────────────────────────────────────────────
 # Le frontend et l'API partagent la même origine en production (nginx sert les

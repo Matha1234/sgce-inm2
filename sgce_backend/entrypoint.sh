@@ -21,6 +21,16 @@ while true; do
     sleep "$DELAY"
 done
 
+# Les devis crees avant la correction n'ont pas tous une estimation IA.
+# La commande est idempotente : elle ne remplit que les estimations
+# manquantes et ne modifie jamais celles deja enregistrees.
+# Un echec ne doit pas empecher l'application de demarrer (le detail d'une
+# commande reste consultable, seule la section IA serait absente).
+echo "→ Rattrapage des estimations IA manquantes..."
+if ! python manage.py rattraper_estimations_ia --appliquer; then
+    echo "⚠ Rattrapage des estimations IA incomplet ; démarrage poursuivi."
+fi
+
 echo "→ Collecte des fichiers statiques..."
 python manage.py collectstatic --noinput
 

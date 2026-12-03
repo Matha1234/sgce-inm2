@@ -251,6 +251,53 @@ def predire_cout(type_document, quantite, atelier):
     }
 
 
+def enregistrer_estimation_devis(devis):
+    """
+    Enregistre (ou met a jour) l'estimation IA d'un devis (RG4).
+
+    - devis catalogue : le calcul deterministe composant par composant fait
+      foi ; on enregistre prix_revient/duree_production avec la methode
+      CATALOGUE, pour que le detail de la commande et la liste des estimations
+      soient complets sans introduire de valeur divergente.
+    - devis hors catalogue : prediction XGBoost/heuristique (RG20), comme
+      auparavant.
+
+    Retourne l'estimation enregistree, ou None si un devis catalogue n'a pas
+    encore de prix de revient exploitable.
+    """
+    from apps.ia.models import EstimationIA
+
+    if devis.produit_catalogue_id:
+        if devis.prix_revient is None:
+            return None
+        defaults = {
+            "prix_predit": devis.prix_revient,
+            "duree_predite": devis.duree_production or 0,
+            "version_modele": "catalogue-v1",
+            "methode": EstimationIA.Methode.CATALOGUE,
+            "score_confiance": None,
+        }
+    else:
+        resultat = predire_cout(
+            type_document=devis.commande.type_document,
+            quantite=devis.commande.quantite,
+            atelier=devis.commande.atelier,
+        )
+        defaults = {
+            "prix_predit": resultat["prix_predit"],
+            "duree_predite": resultat["duree_predite"],
+            "version_modele": resultat["version_modele"],
+            "methode": resultat.get("methode", EstimationIA.Methode.HEURISTIQUE),
+            "score_confiance": resultat.get("score_confiance"),
+        }
+
+    estimation, _ = EstimationIA.objects.update_or_create(
+        devis=devis,
+        defaults=defaults,
+    )
+    return estimation
+
+
 def _estimation_heuristique(type_document, quantite, atelier):
     """Estimation de secours (RG20)."""
     prix_base = PRIX_BASE_HEURISTIQUE.get(type_document, 400)

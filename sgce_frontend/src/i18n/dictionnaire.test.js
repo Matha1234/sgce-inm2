@@ -54,6 +54,19 @@ test("parité des clés : chaque clé française existe en anglais et en malgach
   }
 });
 
+test("aucune référence RGx, UC-x ou Module x dans les traductions visibles", () => {
+  // Les références de règles restent dans le code, les tests et les
+  // commentaires, mais ne doivent jamais s'afficher à l'utilisateur.
+  const motif = /(?:^|\b)RG\s?\d+|(?:^|\b)UC\s?-?\s?\d+|\bModule\s+\d+/i;
+  for (const { code } of LANGUES) {
+    const fautives = aplatir(DICTIONNAIRES[code]).filter((cle) => {
+      const valeur = cle.split(".").reduce((objet, partie) => objet?.[partie], DICTIONNAIRES[code]);
+      return typeof valeur === "string" && motif.test(valeur);
+    });
+    assert.deepEqual(fautives, [], `références visibles en ${code}`);
+  }
+});
+
 test("les messages d'erreur API sont traduits dans toutes les langues", () => {
   const attendues = [
     "validation", "authentification", "interdit", "introuvable", "conflit",

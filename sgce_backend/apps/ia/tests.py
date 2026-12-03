@@ -6,12 +6,18 @@ contrat attendu par la page EstimationsListPage : champs de la reponse et
 garde de role (Admin seul pour le reentrainement).
 """
 
+from decimal import Decimal
+from io import StringIO
 from unittest import mock
 
+from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from apps.commandes.models import Commande, Devis, OrganismeClient
 from apps.utilisateurs.models import Utilisateur
+
+from .models import EstimationIA
 
 
 class EstimerCoutViewTests(TestCase):
@@ -114,3 +120,53 @@ class EntrainerModeleViewTests(TestCase):
         self.client.force_authenticate(user=self.agent)
         reponse = self.client.post("/api/ia/entrainer/", format="json")
         self.assertEqual(reponse.status_code, 403, reponse.data)
+
+
+class RattraperEstimationsIACommandTests(TestCase):
+    """Commande de rattrapage des estimations manquantes (idempotente)."""
+
+    def setUp(self):
+        self.organisme = OrganismeClient.objects.create(
+            nom="Client rattrapage IA",
+            type=OrganismeClient.TypeOrganisme.PARTICULIER,
+        )
+        self.commande = Commande.objects.create(
+            organisme=self.organisme, quantite=480
+        )
+        self.devis = Devis.objects.create(
+            commande=self.commande,
+            prix_revient=Decimal("1000.00"),
+            prix_vente=Decimal("1500.00"),
+            duree_production=3,
+        )
+
+    def test_diagnostic_ne_cree_rien(self):
+        call_command("rattraper_estimations_ia", stdout=StringIO())
+
+        self.assertFalse(EstimationIA.objects.filter(devis=self.devis).exists())
+
+    def test_appliquer_cree_une_estimation_hors_catalogue(self):
+        call_command(
+            "rattraper_estimations_ia", "--appliquer", stdout=StringIO()
+        )
+
+        estimation = EstimationIA.objects.get(devis=self.devis)
+        self.assertNotEqual(estimation.methode, EstimationIA.Methode.CATALOGUE)
+        self.assertGreater(estimation.prix_predit, 0)
+
+    def test_relance_idempotente(self):
+        call_command(
+            "rattraper_estimations_ia", "--appliquer", stdout=StringIO()
+        )
+        estimation = EstimationIA.objects.get(devis=self.devis)
+
+        call_command(
+            "rattraper_estimations_ia", "--appliquer", stdout=StringIO()
+        )
+
+        self.assertEqual(
+            EstimationIA.objects.filter(devis=self.devis).count(), 1
+        )
+        self.assertEqual(
+            EstimationIA.objects.get(devis=self.devis).id, estimation.id
+        )

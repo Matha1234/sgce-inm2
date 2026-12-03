@@ -427,8 +427,10 @@ class DevisListCreateView(generics.ListCreateAPIView):
     GET  /api/devis/  — liste de tous les devis (Agent SDO / Admin).
     POST /api/devis/  — creation d'un devis (RG16).
 
-    Calcule automatiquement une estimation intelligente des couts (RG4)
-    pour les devis hors catalogue.
+    Enregistre automatiquement une estimation intelligente des couts (RG4)
+    pour tous les devis : calcul deterministe du catalogue pour les devis
+    rattaches a un produit, prediction XGBoost/heuristique pour les devis
+    hors catalogue.
 
     Si le devis est marque comme pluriannuel (`pluriannuel=true`), et que
     le taux d'inflation projete n'a pas ete fourni explicitement, il est
@@ -496,14 +498,18 @@ class DevisListCreateView(generics.ListCreateAPIView):
                 )
 
         produit_catalogue = serializer.validated_data.get("produit_catalogue")
+        composants_ids = serializer.validated_data.get("composants")
         prix_revient_kwargs = {}
 
         if produit_catalogue and "prix_revient" not in serializer.validated_data:
             # RG27 : le prix de revient d'un devis rattaché au catalogue est
             # calculé automatiquement, composant par composant, plutôt que
-            # saisi manuellement.
+            # saisi manuellement. La sélection éventuelle du parcours de devis
+            # restreint le calcul aux composants réellement retenus.
             commande = serializer.validated_data["commande"]
-            resultat = produit_catalogue.calculer_prix_revient(commande.quantite)
+            resultat = produit_catalogue.calculer_prix_revient(
+                commande.quantite, composants_ids
+            )
             prix_revient_kwargs["prix_revient"] = resultat["prix_revient"]
 
         try:
@@ -542,32 +548,17 @@ class DevisListCreateView(generics.ListCreateAPIView):
                 r["composant"]: r.get("remarque", "")
                 for r in serializer.validated_data.get("remarques_lignes", [])
             }
-            devis.generer_lignes_devis(remarques)
+            devis.generer_lignes_devis(remarques, composants_ids)
 
-        # Estimation IA legacy (type_document / quantite / atelier) : uniquement
-        # pour les devis hors catalogue. Quand un produit_catalogue est présent,
-        # le prix de revient déterministe (composant par composant) fait déjà
-        # autorité — appeler predire_cout produirait une valeur divergente et
-        # non liée à la nomenclature réelle (cf. clarification STI / UC-02).
-        if not produit_catalogue:
-            from apps.ia.ml.estimation_service import predire_cout
-            from apps.ia.models import EstimationIA
+        # Estimation IA (RG4) : enregistrée pour TOUS les devis afin que le
+        # détail d'une commande et la liste des estimations soient toujours
+        # complets. Le service distingue les deux sources :
+        # - devis catalogue : le calcul déterministe (composant par composant)
+        #   fait foi, avec la méthode CATALOGUE (aucune valeur divergente) ;
+        # - devis hors catalogue : prédiction XGBoost/heuristique (RG20).
+        from apps.ia.ml.estimation_service import enregistrer_estimation_devis
 
-            resultat = predire_cout(
-                type_document=devis.commande.type_document,
-                quantite=devis.commande.quantite,
-                atelier=devis.commande.atelier,
-            )
-            EstimationIA.objects.update_or_create(
-                devis=devis,
-                defaults={
-                    "prix_predit": resultat["prix_predit"],
-                    "duree_predite": resultat["duree_predite"],
-                    "version_modele": resultat["version_modele"],
-                    "methode": resultat.get("methode", "HEURISTIQUE"),
-                    "score_confiance": resultat.get("score_confiance"),
-                },
-            )
+        enregistrer_estimation_devis(devis)
 
         if devis.pluriannuel and devis.duree_contrat_annees:
             from apps.ia.ml.inflation_service import projeter_devis_pluriannuel
@@ -631,6 +622,28 @@ class DevisDetailView(generics.RetrieveUpdateAPIView):
 
                 devis = serializer.save()
                 devis.commande = commande
+
+                # Sélection des composants modifiée sur un brouillon : on
+                # régénère le chiffrage prévisionnel, la durée et les lignes
+                # depuis la nouvelle sélection, sans conserver de doublons.
+                composants_ids = serializer.validated_data.get("composants")
+                if devis.produit_catalogue_id and composants_ids is not None:
+                    remarques = {
+                        ligne.composant_id: ligne.remarque
+                        for ligne in devis.lignes_devis.all()
+                    }
+                    devis.lignes_devis.all().delete()
+                    devis.generer_lignes_devis(remarques, composants_ids)
+
+                # Le prix de revient / la durée deterministes ont pu changer
+                # avec la selection des composants : l'estimation CATALOGUE
+                # doit rester alignee sur le chiffrage courant.
+                if devis.produit_catalogue_id:
+                    from apps.ia.ml.estimation_service import (
+                        enregistrer_estimation_devis,
+                    )
+
+                    enregistrer_estimation_devis(devis)
 
                 if not devis.valide:
                     return

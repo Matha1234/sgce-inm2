@@ -84,6 +84,25 @@ class LigneOperationSerializer(serializers.ModelSerializer):
         ]
 
 
+class OperationDisponibleSerializer(serializers.Serializer):
+    """
+    Opération déjà utilisée dans une gamme du catalogue.
+
+    Il ne s'agit pas d'un nouveau référentiel : la liste est dérivée des
+    LigneOperation existantes. Pour chaque libellé, le poste et le temps
+    affichés sont ceux de la ligne la plus récente, afin de préremplir le
+    formulaire sans réinventer de valeurs.
+    """
+
+    libelle = serializers.CharField()
+    poste = serializers.IntegerField()
+    poste_nom = serializers.CharField()
+    temps_unitaire = serializers.DecimalField(max_digits=8, decimal_places=2)
+    type_charge = serializers.CharField()
+    type_charge_libelle = serializers.CharField()
+    occurrences = serializers.IntegerField()
+
+
 class ComposantSerializer(serializers.ModelSerializer):
     lignes_matiere_premiere = LigneMatierePremiereSerializer(many=True, read_only=True)
     lignes_operation = LigneOperationSerializer(many=True, read_only=True)
@@ -164,11 +183,23 @@ class ProduitEstimationInputSerializer(serializers.Serializer):
 
     produit = serializers.PrimaryKeyRelatedField(queryset=Produit.objects.filter(actif=True))
     quantite = serializers.IntegerField(min_value=1)
+    # Sélection facultative des composants à chiffrer. Sans ce champ, tout le
+    # produit est chiffré comme auparavant (compatibilité avec les appels
+    # existants). Les identifiants sont contrôlés dans Produit.calculer_prix_revient.
+    composants = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=False,
+        write_only=True,
+    )
 
     def calculer(self):
+        from django.conf import settings
+
         produit = self.validated_data["produit"]
         quantite = self.validated_data["quantite"]
-        resultat = produit.calculer_prix_revient(quantite)
+        composants = self.validated_data.get("composants")
+        resultat = produit.calculer_prix_revient(quantite, composants)
         # Module 4 (C13, decision Q4) : l'estimation prealable expose deja les
         # bornes de marge (RG36) et les valeurs ramenrees a l'exemplaire, pour
         # que l'Agent SDO voie la plage autorisee AVANT de creer le devis au
@@ -179,10 +210,12 @@ class ProduitEstimationInputSerializer(serializers.Serializer):
         borne_min, borne_max = calculs.bornes_prix_vente(
             prix_revient, produit.marge_min, produit.marge_max
         )
+        temps_minutes = resultat.get("temps_operation_minutes", 0)
         return {
             "produit": produit.id,
             "produit_nom": produit.nom,
             "quantite": quantite,
+            "composants_selectionnes": resultat.get("composants_selectionnes", []),
             "prix_revient_catalogue": prix_revient,
             "prix_revient_par_exemplaire": calculs.prix_par_exemplaire(prix_revient, quantite),
             "marge_min": produit.marge_min,
@@ -191,5 +224,12 @@ class ProduitEstimationInputSerializer(serializers.Serializer):
             "prix_vente_max": borne_max,
             "prix_vente_min_par_exemplaire": calculs.prix_par_exemplaire(borne_min, quantite),
             "prix_vente_max_par_exemplaire": calculs.prix_par_exemplaire(borne_max, quantite),
+            # Durée calculée exclusivement à partir des temps d'opération du
+            # catalogue (aucune valeur forfaitaire). 0 = données insuffisantes.
+            "temps_operation_minutes": temps_minutes,
+            "duree_production": calculs.duree_production_jours(
+                temps_minutes, settings.DUREE_JOUR_TRAVAIL_MINUTES
+            ),
+            "duree_jour_travail_minutes": settings.DUREE_JOUR_TRAVAIL_MINUTES,
             "detail_composants": resultat["detail_composants"],
         }

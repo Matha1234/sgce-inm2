@@ -174,12 +174,34 @@ class Client(models.Model):
         constraints = [
             # Unicité du NIF/STAT renseigné *dans un même organisme* : le
             # même identifiant peut exister dans deux organismes distincts.
-            # Les valeurs absentes sont NULL, ce qui laisse plusieurs clients
-            # sans NIF dans un organisme sur SQLite comme sur Oracle. La
-            # contrainte reste inconditionnelle pour protéger les courses en
-            # base, y compris sur Oracle qui ne gère pas les index partiels.
+            #
+            # Oracle ne gère pas les index partiels et, contrairement à
+            # SQLite, n'ignore pas une valeur NULL dans un index composite :
+            # une contrainte (organisme, nif_stat) rendrait donc unique un
+            # client sans NIF par organisme et provoquerait ORA-00001.
+            #
+            # L'index fonctionnel ci-dessous neutralise LES DEUX colonnes
+            # lorsque nif_stat est NULL : la clé devient entièrement NULL et
+            # Oracle ne l'indexe pas, ce qui autorise plusieurs clients sans
+            # NIF dans le même organisme. Dès qu'un NIF est renseigné, les
+            # deux expressions reprennent organisme_id et nif_stat : le
+            # couple reste unique par organisme, y compris face à deux
+            # créations concurrentes.
             models.UniqueConstraint(
-                fields=["organisme", "nif_stat"],
+                models.Case(
+                    models.When(
+                        nif_stat__isnull=True, then=models.Value(None)
+                    ),
+                    default=models.F("organisme_id"),
+                    output_field=models.IntegerField(),
+                ),
+                models.Case(
+                    models.When(
+                        nif_stat__isnull=True, then=models.Value(None)
+                    ),
+                    default=models.F("nif_stat"),
+                    output_field=models.CharField(max_length=30),
+                ),
                 name="uniq_client_nif_par_organisme",
             ),
         ]
@@ -392,6 +414,26 @@ class Devis(models.Model):
         self.recalculer_prix_revient()
         self.save(update_fields=["prix_revient"])
 
+    def calculer_duree_production(self, composants_ids=None):
+        """
+        Durée estimée de production (en jours) d'un devis catalogue.
+
+        Elle est déduite uniquement des temps d'opération des composants
+        retenus et de la quantité commandée : aucune valeur forfaitaire n'est
+        introduite. Retourne 0 lorsque le produit ne porte aucune opération
+        exploitable (durée non déterminable), et None pour un devis hors
+        catalogue (la durée y reste saisie manuellement).
+        """
+        if not self.produit_catalogue_id:
+            return None
+        resultat = self.produit_catalogue.calculer_prix_revient(
+            self.commande.quantite, composants_ids
+        )
+        return calculs.duree_production_jours(
+            resultat.get("temps_operation_minutes", 0),
+            settings.DUREE_JOUR_TRAVAIL_MINUTES,
+        )
+
     def bornes_prix_vente(self):
         """
         Bornes [min, max] du prix de vente imposees par la fourchette de marge
@@ -524,11 +566,15 @@ class Devis(models.Model):
             "date_etablissement": self.date_devis,
         }
 
-    def generer_lignes_devis(self, remarques_par_composant=None):
+    def generer_lignes_devis(self, remarques_par_composant=None, composants_ids=None):
         """
         RG27 + RG28 (mise à jour STI) : génère les LigneDevis du devis à
         partir de la nomenclature du produit du catalogue instancié — une
         ligne par composant, chiffrée par le moteur de calcul (RG27, RG29).
+
+        `composants_ids` restreint la génération aux composants réellement
+        sélectionnés dans le parcours de devis ; les identifiants sont validés
+        par Produit.calculer_prix_revient (appartenance au produit).
 
         Chaque ligne porte le prévisionnel granulaire (coûts matières et
         opérations estimés, parts fixe et variable) qui servira de support
@@ -553,7 +599,9 @@ class Devis(models.Model):
         if not self.produit_catalogue_id:
             return []
 
-        resultat = self.produit_catalogue.calculer_prix_revient(self.commande.quantite)
+        resultat = self.produit_catalogue.calculer_prix_revient(
+            self.commande.quantite, composants_ids
+        )
         remarques = remarques_par_composant or {}
         quantite = self.commande.quantite
 
@@ -601,7 +649,14 @@ class Devis(models.Model):
             LigneOperationDevis.objects.bulk_create(lignes_operation_a_creer)
 
         self.recalculer_prix_revient()
-        self.save(update_fields=["prix_revient"])
+        # La durée est enregistrée en même temps que le chiffrage : le champ
+        # n'est jamais laissé à une valeur manuelle ou forfaitaire pour un
+        # devis catalogue.
+        self.duree_production = calculs.duree_production_jours(
+            resultat.get("temps_operation_minutes", 0),
+            settings.DUREE_JOUR_TRAVAIL_MINUTES,
+        )
+        self.save(update_fields=["prix_revient", "duree_production"])
 
         return lignes
 

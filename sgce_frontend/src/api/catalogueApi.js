@@ -34,10 +34,20 @@ export const creerLigneOperation = (donnees) =>
 export const supprimerLigneOperation = (id) =>
   axiosClient.delete(`/catalogue/lignes-operation/${id}/`).then((r) => r.data);
 
+// --- Opérations déjà présentes dans les gammes du catalogue ---
+// Pas un référentiel séparé : agrégation en lecture des libellés de
+// LigneOperation, utilisée pour proposer une sélection dans le formulaire.
+export const listerOperationsDisponibles = () =>
+  axiosClient.get("/catalogue/operations/").then((r) => r.data);
+
 // --- Estimation (RG27) ---
-export const estimerPrixRevientCatalogue = (produitId, quantite) =>
+export const estimerPrixRevientCatalogue = (produitId, quantite, composants = null) =>
   axiosClient
-    .post("/catalogue/estimer/", { produit: produitId, quantite })
+    .post("/catalogue/estimer/", {
+      produit: produitId,
+      quantite,
+      ...(composants ? { composants } : {}),
+    })
     .then((r) => r.data);
 
 // --- Révision des standards (RG37) — boucle de rétroaction, réservé Admin ---

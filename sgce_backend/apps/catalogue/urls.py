@@ -12,6 +12,7 @@ from .views import (
     LigneMatierePremiereListCreateView,
     LigneOperationDetailView,
     LigneOperationListCreateView,
+    OperationsDisponiblesView,
     PosteDeChargeDetailView,
     PosteDeChargeListCreateView,
     ProduitDetailView,
@@ -36,6 +37,10 @@ urlpatterns = [
 
     path("catalogue/lignes-operation/", LigneOperationListCreateView.as_view(), name="ligne-operation-list"),
     path("catalogue/lignes-operation/<int:pk>/", LigneOperationDetailView.as_view(), name="ligne-operation-detail"),
+
+    # Sélection des opérations existantes dans le formulaire de composant
+    # (pas un nouveau référentiel : agrégation des LigneOperation).
+    path("catalogue/operations/", OperationsDisponiblesView.as_view(), name="catalogue-operations"),
 
     path("catalogue/estimer/", EstimerPrixRevientCatalogueView.as_view(), name="catalogue-estimer"),
 

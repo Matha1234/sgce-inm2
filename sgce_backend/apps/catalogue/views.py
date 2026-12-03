@@ -37,6 +37,7 @@ from .serializers import (
     LigneMatierePremiereSerializer,
     LigneOperationSerializer,
     ModificationValeurCatalogueSerializer,
+    OperationDisponibleSerializer,
     PosteDeChargeSerializer,
     ProduitEstimationInputSerializer,
     ProduitSerializer,
@@ -150,6 +151,49 @@ class LigneOperationListCreateView(LectureOuAdminMixin, generics.ListCreateAPIVi
 class LigneOperationDetailView(LectureOuAdminMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = LigneOperation.objects.select_related("composant", "poste")
     serializer_class = LigneOperationSerializer
+
+
+class OperationsDisponiblesView(APIView):
+    """
+    GET /api/catalogue/operations/
+
+    Liste les libellés d'opération déjà présents dans les gammes du catalogue.
+    Le formulaire de composant peut ainsi proposer une sélection au lieu
+    d'une saisie libre. Aucun référentiel parallèle n'est créé : la source
+    reste LigneOperation. Pour un même libellé, la ligne la plus récente
+    fournit le poste et le temps par défaut.
+
+    Lecture ouverte à tout utilisateur authentifié (même règle que le
+    catalogue) ; aucun point d'écriture n'est exposé ici.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        operations = {}
+        lignes = (
+            LigneOperation.objects.select_related("poste")
+            .order_by("libelle", "-id")
+        )
+        for ligne in lignes:
+            libelle = (ligne.libelle or "").strip()
+            if not libelle:
+                continue
+            entree = operations.get(libelle)
+            if entree is None:
+                operations[libelle] = {
+                    "libelle": libelle,
+                    "poste": ligne.poste_id,
+                    "poste_nom": ligne.poste.nom if ligne.poste_id else "",
+                    "temps_unitaire": ligne.temps_unitaire,
+                    "type_charge": ligne.type_charge,
+                    "type_charge_libelle": ligne.get_type_charge_display(),
+                    "occurrences": 1,
+                }
+            else:
+                entree["occurrences"] += 1
+        donnees = sorted(operations.values(), key=lambda item: item["libelle"].casefold())
+        return Response(OperationDisponibleSerializer(donnees, many=True).data)
 
 
 class HistoriqueValeursCatalogueView(generics.ListAPIView):

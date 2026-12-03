@@ -179,6 +179,73 @@ class ClientApiTests(TestCase):
             Client.objects.filter(organisme=org, nif_stat__isnull=True).count(), 2
         )
 
+    def test_nif_differents_meme_organisme_autorises(self):
+        org = _organisme()
+        for nom, nif in (("Service A", "NIF-A"), ("Service B", "NIF-B")):
+            reponse = self.client.post(
+                "/api/clients/",
+                {"organisme": org.id, "nom": nom, "nif_stat": nif},
+                format="json",
+            )
+            self.assertEqual(reponse.status_code, 201, reponse.data)
+        self.assertEqual(Client.objects.filter(organisme=org).count(), 2)
+
+    def test_valeurs_vides_api_deviennent_null(self):
+        org = _organisme()
+        for nom, valeur in (
+            ("Vide", ""),
+            ("Espaces", "   "),
+            ("Absent", None),
+        ):
+            payload = {"organisme": org.id, "nom": nom}
+            if valeur is not None:
+                payload["nif_stat"] = valeur
+            reponse = self.client.post("/api/clients/", payload, format="json")
+            self.assertEqual(reponse.status_code, 201, reponse.data)
+            self.assertIsNone(reponse.data["nif_stat"])
+        self.assertEqual(
+            Client.objects.filter(organisme=org, nif_stat__isnull=True).count(), 3
+        )
+
+    def test_modification_avec_changement_nif_normalise(self):
+        org = _organisme()
+        client = _client(org, "Service", nif_stat="ANCIEN-1")
+        reponse = self.client.patch(
+            f"/api/clients/{client.id}/",
+            {"nif_stat": " nouveau-7 "},
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        client.refresh_from_db()
+        self.assertEqual(client.nif_stat, "NOUVEAU-7")
+
+    def test_doublon_nif_refuse_en_modification(self):
+        org = _organisme()
+        _client(org, "Service Un", nif_stat="EXISTANT-1")
+        cible = _client(org, "Service Deux", nif_stat="AUTRE-2")
+        reponse = self.client.patch(
+            f"/api/clients/{cible.id}/",
+            {"nif_stat": " existant-1 "},
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 400, reponse.data)
+        self.assertIn("nif_stat", reponse.data)
+        cible.refresh_from_db()
+        self.assertEqual(cible.nif_stat, "AUTRE-2")
+
+    def test_modification_sans_changement_nif_ignore_le_propre_conflit(self):
+        org = _organisme()
+        client = _client(org, "Service", nif_stat="PROPRE-3")
+        reponse = self.client.patch(
+            f"/api/clients/{client.id}/",
+            {"nif_stat": " propre-3 ", "telephone": "+261340009999"},
+            format="json",
+        )
+        self.assertEqual(reponse.status_code, 200, reponse.data)
+        client.refresh_from_db()
+        self.assertEqual(client.nif_stat, "PROPRE-3")
+        self.assertEqual(client.telephone, "+261340009999")
+
     def test_liste_filtree_par_organisme(self):
         """§4 : le filtrage par organisme est réel côté backend."""
         org_a = _organisme("Org A")
@@ -245,12 +312,51 @@ class ContraintesNifClientTests(TestCase):
         # La même valeur reste autorisée dans un autre organisme.
         _client(org_b, "Client B", nif_stat="DUP-12")
 
+    def test_nif_differents_directs_acceptes_meme_organisme(self):
+        org = _organisme()
+        _client(org, "Client A", nif_stat="DIRECT-A")
+        _client(org, "Client B", nif_stat="DIRECT-B")
+        self.assertEqual(
+            Client.objects.filter(organisme=org, nif_stat__isnull=False).count(), 2
+        )
+
+    def test_nif_renseigne_reste_unique_apres_normalisation(self):
+        org = _organisme()
+        _client(org, "Client A", nif_stat=" abc 1 ")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                _client(org, "Client B", nif_stat="ABC 1")
+
+    def test_modification_directe_du_nif_ne_contourne_pas_l_index(self):
+        org = _organisme()
+        _client(org, "Client A", nif_stat="MODIF-1")
+        cible = _client(org, "Client B", nif_stat="MODIF-2")
+        cible.nif_stat = " modif-1 "
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                cible.save()
+
     def test_valeurs_vides_directes_deviennent_null(self):
         org = _organisme()
         premier = _client(org, "Sans A", nif_stat="")
         second = _client(org, "Sans B", nif_stat="   ")
         self.assertIsNone(premier.nif_stat)
         self.assertIsNone(second.nif_stat)
+
+    def test_retour_arriere_0019_refuse_si_plusieurs_clients_sans_nif(self):
+        """Le reverse de 0019 doit échouer explicitement, sans perte de données."""
+        from importlib import import_module
+
+        from django.apps import apps as django_apps
+
+        org = _organisme()
+        _client(org, "Sans A")
+        _client(org, "Sans B")
+        migration = import_module(
+            "apps.commandes.migrations.0019_correction_oracle_nif_stat"
+        )
+        with self.assertRaisesMessage(RuntimeError, "Retour arrière impossible"):
+            migration.verifier_reversibilite(django_apps, None)
 
 
 class CommandeClientApiTests(TestCase):

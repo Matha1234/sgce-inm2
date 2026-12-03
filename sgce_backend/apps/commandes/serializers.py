@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from rest_framework import serializers
@@ -207,9 +209,11 @@ class ClientSerializer(serializers.ModelSerializer):
         paire (organisme, nif_stat) derrière une non_field_errors générique,
         alors que la règle réelle est *conditionnelle* (unicité seulement
         quand le NIF est renseigné), *scopée* à l'organisme et passe par la
-        normalisation du Module 10. L'absence est stockée NULL et la contrainte
-        inconditionnelle protège les valeurs renseignées ; validate() fournit
-        en plus le message normalisé et la proposition du client existant."""
+        normalisation du Module 10. L'absence est stockée NULL et l'index
+        fonctionnel de la migration 0019 protège les valeurs renseignées tout
+        en autorisant plusieurs clients sans NIF par organisme ; validate()
+        fournit en plus le message normalisé et la proposition du client
+        existant."""
         return []
 
     def validate_organisme(self, valeur):
@@ -242,9 +246,9 @@ class ClientSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        # Filet de securite contre la course concurrente : la contrainte
-        # (organisme, nif_stat) est la derniere ligne de defense, sa
-        # violation remonte en 400 lisible au lieu d'un 500.
+        # Filet de securite contre la course concurrente : l'index unique
+        # fonctionnel (organisme, nif_stat) est la derniere ligne de defense,
+        # sa violation remonte en 400 lisible au lieu d'un 500.
         try:
             with transaction.atomic():
                 return super().create(validated_data)
@@ -639,23 +643,85 @@ class DevisSerializer(serializers.ModelSerializer):
     # Signal de revision du catalogue (module 3) : lecture seule, aucun
     # recalcul. Absent des listes pour ne pas ajouter une requete par devis.
     indicateur_catalogue = serializers.SerializerMethodField()
+    # Sélection des composants à chiffrer (écriture seule). Le parcours de
+    # devis choisit le produit puis ses composants ; cette liste restreint le
+    # calcul à la sélection réelle. Sans elle, tout le produit est chiffré.
+    composants = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=False,
+        write_only=True,
+        help_text="Identifiants des composants du produit à retenir pour le devis.",
+    )
+    # Durée calculée côté serveur à partir des temps d'opération du catalogue.
+    # `duree_production_auto` indique au frontend que le champ est en lecture
+    # seule ; `duree_production_minutes` expose le temps brut ayant servi au
+    # calcul (0 = aucune opération exploitable).
+    duree_production_auto = serializers.SerializerMethodField()
+    duree_production_minutes = serializers.SerializerMethodField()
+    composants_selectionnes = serializers.SerializerMethodField()
 
     class Meta:
         model = Devis
         fields = [
             "id", "commande", "produit_catalogue", "options_ajustees",
+            "composants", "composants_selectionnes",
             "prix_revient", "prix_vente", "prix_vente_min", "prix_vente_max",
             "avertissement_marge",
             "prix_revient_par_exemplaire", "prix_vente_par_exemplaire",
             "prix_vente_min_par_exemplaire", "prix_vente_max_par_exemplaire",
-            "indicateur_catalogue", "duree_production",
+            "indicateur_catalogue", "duree_production", "duree_production_auto",
+            "duree_production_minutes",
             "date_devis", "valide", "valide_par", "estimation_ia",
             "pluriannuel", "duree_contrat_annees", "taux_inflation_projete",
             "lignes_devis", "remarques_lignes",
             "options", "lignes_matiere_detail", "lignes_operation_detail",
         ]
-        read_only_fields = ["date_devis", "valide_par", "estimation_ia", "lignes_devis"]
+        read_only_fields = [
+            "date_devis", "valide_par", "estimation_ia", "lignes_devis",
+            "duree_production_auto", "duree_production_minutes",
+            "composants_selectionnes",
+        ]
         extra_kwargs = {"prix_revient": {"required": False}}
+
+    def get_duree_production_auto(self, obj):
+        """Le champ de durée est-il piloté par le serveur (devis catalogue) ?"""
+        return bool(obj.produit_catalogue_id)
+
+    def get_composants_selectionnes(self, obj):
+        """
+        Composants effectivement chiffrés, relus depuis les LigneDevis.
+
+        La sélection n'est pas un champ stocké séparément : elle est déduite
+        des lignes réellement générées, ce qui évite un second référentiel et
+        tout risque de divergence entre la sélection et le chiffrage.
+        """
+        if not obj.produit_catalogue_id:
+            return []
+        return list(
+            obj.lignes_devis.order_by("composant__ordre")
+            .values_list("composant_id", flat=True)
+        )
+
+    def get_duree_production_minutes(self, obj):
+        """Temps d'opération total (minutes) ayant servi au calcul de la durée."""
+        if not obj.produit_catalogue_id:
+            return None
+        # Calcul coûteux (parcours de la nomenclature) : réservé à la fiche
+        # détail, comme l'indicateur de révision du catalogue.
+        if not self.context.get("avec_indicateur_catalogue"):
+            return None
+        composants_ids = self.get_composants_selectionnes(obj) or None
+        try:
+            resultat = obj.produit_catalogue.calculer_prix_revient(
+                obj.commande.quantite, composants_ids
+            )
+        except DjangoValidationError:
+            # Produit incomplet : la durée n'est pas déterminable, on ne
+            # fabrique aucune valeur de repli.
+            return None
+        return resultat.get("temps_operation_minutes", 0)
+
 
     def get_avertissement_marge(self, obj):
         """
@@ -803,6 +869,25 @@ class DevisSerializer(serializers.ModelSerializer):
         produit_catalogue = attrs.get(
             "produit_catalogue", getattr(self.instance, "produit_catalogue", None)
         )
+        composants = attrs.get("composants")
+        if composants is not None and not produit_catalogue:
+            raise serializers.ValidationError(
+                {
+                    "composants": (
+                        "La sélection de composants ne concerne que les devis "
+                        "rattachés à un produit du catalogue."
+                    )
+                }
+            )
+        if self.instance is not None and self.instance.valide and composants is not None:
+            raise serializers.ValidationError(
+                {
+                    "composants": (
+                        "La sélection des composants d'un devis validé est figée "
+                        "(RG16) : créez un nouveau devis pour la modifier."
+                    )
+                }
+            )
         prix_revient = attrs.get(
             "prix_revient", getattr(self.instance, "prix_revient", None)
         )
@@ -817,9 +902,46 @@ class DevisSerializer(serializers.ModelSerializer):
             )
         if self.instance is not None and "produit_catalogue" in attrs and attrs["produit_catalogue"] != self.instance.produit_catalogue:
             raise serializers.ValidationError({"produit_catalogue": "Le produit catalogue d'un devis existant ne peut pas être remplacé ; créez un nouveau devis."})
-        duree_production = attrs.get("duree_production", getattr(self.instance, "duree_production", None))
-        if duree_production is not None and duree_production < 1:
+
+        # Durée de production : pour un devis catalogue, elle est calculée
+        # exclusivement à partir des temps d'opération du produit (aucune
+        # valeur forfaitaire). Une valeur manuelle n'est acceptée que si elle
+        # correspond exactement au calcul serveur ; sinon elle est refusée.
+        # Pour un devis hors catalogue, elle reste saisie (>= 1 jour).
+        duree_production = attrs.get("duree_production")
+        if produit_catalogue:
+            if commande is not None:
+                composants_pour_calcul = composants
+                if composants_pour_calcul is None and self.instance is not None:
+                    composants_pour_calcul = list(
+                        self.instance.lignes_devis.values_list("composant_id", flat=True)
+                    ) or None
+                try:
+                    resultat_duree = produit_catalogue.calculer_prix_revient(
+                        commande.quantite, composants_pour_calcul
+                    )
+                except DjangoValidationError as exc:
+                    raise serializers.ValidationError(
+                        {"composants": list(exc.messages)}
+                    )
+                duree_attendue = calculs.duree_production_jours(
+                    resultat_duree.get("temps_operation_minutes", 0),
+                    settings.DUREE_JOUR_TRAVAIL_MINUTES,
+                )
+                if "duree_production" in attrs and duree_production != duree_attendue:
+                    raise serializers.ValidationError(
+                        {
+                            "duree_production": (
+                                "La durée d'un devis catalogue est calculée par le "
+                                "serveur à partir des opérations du produit "
+                                f"({duree_attendue} jour(s)) : elle ne peut pas être "
+                                "saisie manuellement."
+                            )
+                        }
+                    )
+        elif duree_production is not None and duree_production < 1:
             raise serializers.ValidationError({"duree_production": "La durée de production doit être au moins égale à 1 jour."})
+
 
         if produit_catalogue and "prix_revient" in attrs:
             raise serializers.ValidationError(
@@ -901,12 +1023,15 @@ class DevisSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        # Champ write_only porté par le devis, traité par la vue (RG30).
+        # Champs write_only portés par le devis, traités par la vue (RG30,
+        # sélection des composants).
         validated_data.pop("remarques_lignes", None)
+        validated_data.pop("composants", None)
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
         validated_data.pop("remarques_lignes", None)
+        validated_data.pop("composants", None)
         return super().update(instance, validated_data)
 
 

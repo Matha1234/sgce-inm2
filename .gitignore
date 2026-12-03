@@ -10,4 +10,5 @@ media/
 staticfiles/
 db.sqlite3
 *.log
+backups/
 .vscode/

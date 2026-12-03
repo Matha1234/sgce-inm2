@@ -110,7 +110,6 @@ class _BaseModule14(TestCase):
                 "commande": (commande or self.commande).id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": prix_vente,
-                "duree_production": 2,
             },
             format="json",
         )

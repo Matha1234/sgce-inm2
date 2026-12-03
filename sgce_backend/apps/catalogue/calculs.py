@@ -153,3 +153,24 @@ def prix_par_exemplaire(montant_lot, quantite):
         return None
     return (Decimal(montant_lot) / Decimal(quantite)).quantize(CENTIME)
 
+
+def duree_production_jours(temps_total_minutes, minutes_par_jour):
+    """
+    Convertit un temps de fabrication (minutes) en jours ouvrés entiers.
+
+    Le temps total provient uniquement des lignes d'opération réellement
+    rattachées aux composants retenus : aucune durée forfaitaire n'est
+    introduite. La journée de travail est une convention de conversion
+    configurable (paramètre ``DUREE_JOUR_TRAVAIL_MINUTES``) ; elle ne modifie
+    ni les temps unitaires du catalogue ni les coûts.
+
+    Retourne 0 lorsque le temps est absent ou nul : l'appelant doit alors
+    afficher « durée non disponible » plutôt qu'une valeur inventée.
+    """
+    if temps_total_minutes is None or Decimal(temps_total_minutes) <= 0:
+        return 0
+    if minutes_par_jour is None or Decimal(minutes_par_jour) <= 0:
+        return 0
+    jours = Decimal(temps_total_minutes) / Decimal(minutes_par_jour)
+    return max(1, int(jours.quantize(Decimal("1"), rounding=ROUND_CEILING)))
+

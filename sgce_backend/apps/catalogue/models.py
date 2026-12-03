@@ -140,10 +140,16 @@ class Produit(models.Model):
         ):
             raise ValidationError({"marge_max": "La marge maximale doit être supérieure ou égale à la marge minimale (RG36)."})
 
-    def calculer_prix_revient(self, quantite):
+    def calculer_prix_revient(self, quantite, composants_ids=None):
         """
         RG27 + RG29 (mise à jour STI) : calcule le prix de revient d'un
         devis instanciant ce produit pour `quantite` exemplaires.
+
+        `composants_ids` permet de ne chiffrer qu'une sélection de composants
+        du produit (parcours de devis). Il est optionnel : sans lui, tous les
+        composants sont retenus, ce qui conserve le comportement historique.
+        Les identifiants fournis doivent tous appartenir au produit ; un
+        identifiant étranger est refusé plutôt qu'ignoré silencieusement.
 
         L'arithmetique et la politique d'arrondi vivent dans un seul module,
         apps.catalogue.calculs (module 4, C4) : le catalogue et le devis
@@ -175,11 +181,36 @@ class Produit(models.Model):
 
         quantite = Decimal(str(quantite))
         total = Decimal("0")
+        total_temps = Decimal("0")
         detail_composants = []
 
         composants = self.composants.prefetch_related(
             "lignes_matiere_premiere__article", "lignes_operation__poste"
         )
+        if composants_ids is not None:
+            ids = []
+            for identifiant in composants_ids:
+                try:
+                    identifiant = int(identifiant)
+                except (TypeError, ValueError):
+                    raise ValidationError(
+                        "La sélection des composants contient un identifiant invalide."
+                    )
+                if identifiant not in ids:
+                    ids.append(identifiant)
+            if not ids:
+                raise ValidationError(
+                    "Sélectionnez au moins un composant du produit pour chiffrer le devis."
+                )
+            composants = composants.filter(id__in=ids)
+            trouves = {composant.id for composant in composants}
+            inconnus = [identifiant for identifiant in ids if identifiant not in trouves]
+            if inconnus:
+                raise ValidationError(
+                    "Les composants "
+                    + ", ".join(str(identifiant) for identifiant in inconnus)
+                    + f" n'appartiennent pas au produit « {self.nom} »."
+                )
         if not composants.exists():
             raise ValidationError(
                 f"Le produit « {self.nom} » ne comporte aucun composant : "
@@ -203,6 +234,7 @@ class Produit(models.Model):
 
             cout_matiere = Decimal("0")
             cout_operation = Decimal("0")
+            temps_operation = Decimal("0")
             part_fixe = Decimal("0")
             part_variable = Decimal("0")
 
@@ -230,6 +262,7 @@ class Produit(models.Model):
                 temps_de_ligne = calculs.temps_operation_de_ligne(
                     ligne.temps_unitaire, quantite, fixe
                 )
+                temps_operation += temps_de_ligne
                 cout_ligne = calculs.cout_operation_de_ligne(
                     temps_de_ligne, ligne.poste.cout_horaire
                 )
@@ -244,6 +277,7 @@ class Produit(models.Model):
             # garantit les invariants tete de ligne = somme de son detail RG39
             # et prix de revient du devis = somme des tetes de ligne.
             total += cout_matiere + cout_operation
+            total_temps += temps_operation
             detail_composants.append(
                 {
                     "composant_id": composant.id,
@@ -251,6 +285,7 @@ class Produit(models.Model):
                     "designation": composant.designation,
                     "cout_matiere_estime": cout_matiere,
                     "cout_operation_estime": cout_operation,
+                    "temps_operation_minutes": temps_operation,
                     "part_fixe_amortie": part_fixe,
                     "part_variable": part_variable,
                 }
@@ -269,6 +304,8 @@ class Produit(models.Model):
 
         return {
             "prix_revient": total,
+            "temps_operation_minutes": total_temps,
+            "composants_selectionnes": [detail["composant_id"] for detail in detail_composants],
             "detail_composants": detail_composants,
         }
 

@@ -3,6 +3,7 @@
 **Projet :** GCFCR-INM (Gestion des Coûts, de la Fabrication et du Contrôle du Prix de Revient pour l’Imprimerie Nationale)
 **Objet :** déploiement local de l'application (backend Django + frontend React) sur un poste Windows, avec Docker.
 **Période :** octobre – novembre 2026.
+**Mise à jour :** 3 décembre 2026 — rattrapage automatique des estimations IA au démarrage et vérification post-déploiement.
 **Auteur :** stage M2 — Imprimerie Nationale.
 
 ---
@@ -262,12 +263,14 @@ L'image existante contient déjà toutes les dépendances Python. Seul le code e
 
 **Frontend** — reconstruction à partir de l'image Nginx existante, en y copiant le dossier `dist` produit localement par `npm run build` et la configuration `nginx.conf`.
 
-**Script** — `deploy_offline.ps1` automatise les quatre étapes :
+**Script** — `deploy_offline.ps1` automatise les cinq étapes :
 
 1. `npm run build` dans `sgce_frontend` ;
 2. reconstruction de l'image backend hors ligne ;
 3. reconstruction de l'image frontend avec le `dist` local ;
-4. `docker compose up -d --force-recreate`.
+4. `docker compose up -d --force-recreate` ;
+5. affichage de l'état des conteneurs et des dernières lignes du backend
+   (migrations, rattrapage des estimations IA, démarrage de Gunicorn).
 
 > **Limite :** cette méthode suppose que les images de base existent déjà. Si elles sont supprimées, il faut un réseau stable pour un build complet.
 
@@ -321,8 +324,13 @@ Le script de démarrage du backend enchaîne :
 
 1. **Attente d'Oracle** : jusqu'à 60 tentatives espacées de 10 secondes (10 minutes).
 2. **Migrations** : `python manage.py migrate --noinput`.
-3. **Fichiers statiques** : `python manage.py collectstatic --noinput`.
-4. **Gunicorn** : 3 workers, 2 threads, timeout 150 s.
+3. **Rattrapage des estimations IA** : `python manage.py rattraper_estimations_ia --appliquer`.
+   La commande est idempotente : elle crée uniquement les estimations manquantes
+   des devis existants (calcul déterministe pour les devis catalogue, prédiction
+   XGBoost/heuristique pour les devis hors catalogue). Un échec est signalé dans
+   les logs mais ne bloque pas le démarrage.
+4. **Fichiers statiques** : `python manage.py collectstatic --noinput`.
+5. **Gunicorn** : 3 workers, 2 threads, timeout 150 s.
 
 L'attente d'Oracle évite le redémarrage en boucle du conteneur quand la base n'est pas encore ouverte après le démarrage du PC.
 
@@ -366,7 +374,11 @@ docker inspect --format "{{.RestartCount}}" sgce_backend
 Résultat attendu :
 
 - les deux conteneurs sont `Up` ;
-- les logs montrent les migrations, `collectstatic`, puis le démarrage de Gunicorn ;
+- les logs montrent les migrations, le rattrapage des estimations IA,
+  `collectstatic`, puis le démarrage de Gunicorn ;
+- la ligne de bilan du rattrapage indique `0 devis sans estimation` après la
+  première exécution complète (ou seulement des devis ignorés pour chiffrage
+  incomplet) ;
 - `RestartCount` vaut `0`.
 
 ---
@@ -622,6 +634,25 @@ docker compose build
 docker compose up -d
 ```
 
+Au démarrage du backend, `entrypoint.sh` applique automatiquement les
+migrations (dont `commandes.0019_correction_oracle_nif_stat` et
+`ia.0004_alter_estimationia_methode`), puis exécute le rattrapage des
+estimations IA. Vérification manuelle :
+
+```powershell
+docker compose exec -T backend python manage.py showmigrations ia
+docker compose exec -T backend python manage.py rattraper_estimations_ia
+```
+
+La seconde commande est un diagnostic en lecture seule ; elle doit annoncer
+`0 devis sans estimation IA` (hors commandes fictives) après le déploiement.
+
+> ⚠️ **Sauvegarde obligatoire avant la première mise à jour.** Le démarrage du
+> backend applique automatiquement les migrations en attente, dont
+> `commandes.0019_correction_oracle_nif_stat`, qui remplace l'ancien index
+> NIF/STAT. Faire un export Oracle (`expdp`) ou une sauvegarde RMAN vérifiée
+> avant de redémarrer le conteneur backend sur la base réelle.
+
 ### 10.5 Sauvegarde
 
 À sauvegarder :
@@ -742,7 +773,7 @@ cd sgce_backend
 | `.env` | Configuration backend (Oracle, hôtes, CORS, CSRF) |
 | `sgce_backend/Dockerfile` | Image backend standard |
 | `sgce_backend/Dockerfile.offline` | Image backend sans téléchargement |
-| `sgce_backend/entrypoint.sh` | Attente Oracle, migrations, collectstatic, Gunicorn |
+| `sgce_backend/entrypoint.sh` | Attente Oracle, migrations, rattrapage des estimations IA, collectstatic, Gunicorn |
 | `sgce_frontend/Dockerfile` | Build React + image Nginx |
 | `sgce_frontend/nginx.conf` | Service du frontend, proxy API, médias, HTTPS, `/ca.crt` |
 | `sgce_frontend/vite.config.js` | Port 3000, proxys `/api` et `/media` |

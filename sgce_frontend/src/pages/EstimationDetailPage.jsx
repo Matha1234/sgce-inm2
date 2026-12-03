@@ -47,6 +47,7 @@ function LigneInfo({ libelle, valeur }) {
 const LIBELLES_METHODE = {
   XGBOOST: "XGBoost",
   HEURISTIQUE: "Heuristique",
+  CATALOGUE: "Catalogue",
 };
 
 export default function EstimationDetailPage() {

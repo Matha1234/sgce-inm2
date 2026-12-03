@@ -110,6 +110,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   const [erreurProduits, setErreurProduits] = useState("");
   const [produitCatalogueId, setProduitCatalogueId] = useState("");
   const [estimationCatalogue, setEstimationCatalogue] = useState(null);
+  // Sélection des composants du produit retenus pour le devis. Elle est
+  // réinitialisée à chaque changement de produit (aucun composant d'un autre
+  // produit ne peut subsister) et transmise au backend, qui vérifie
+  // l'appartenance au produit avant de chiffrer.
+  const [composantsSelectionnes, setComposantsSelectionnes] = useState([]);
   // RG30 : remarque technique par composant (optionnelle), envoyée à la création du devis.
   const [remarquesLignes, setRemarquesLignes] = useState({});
 
@@ -210,19 +215,26 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
     requeteEstimationRef.current += 1;
   }, []);
 
-  const gererChoixProduitCatalogue = async (id) => {
+  const recalculerEstimationCatalogue = async (id, composants) => {
     const generation = ++requeteEstimationRef.current;
-    setProduitCatalogueId(id);
-    setRemarquesLignes({});
-    if (!id) {
-      setEstimationCatalogue(null);
+    if (!id || !composants || composants.length === 0) {
+      setEstimationCatalogue({
+        enCours: false,
+        donnees: null,
+        erreur: id ? t("commandeDetail.erreurAucunComposant") : null,
+      });
       return;
     }
-    setEstimationCatalogue({ enCours: true, donnees: null, erreur: null });
+    setEstimationCatalogue((precedent) => ({
+      enCours: true,
+      donnees: precedent?.donnees || null,
+      erreur: null,
+    }));
     try {
       // RG27 : calcul déterministe composant par composant à partir de la
-      // nomenclature du produit, pour la quantité de la commande.
-      const donnees = await estimerPrixRevientCatalogue(id, commande.quantite);
+      // nomenclature du produit et de la sélection courante, pour la quantité
+      // de la commande. La durée est calculée par le même appel serveur.
+      const donnees = await estimerPrixRevientCatalogue(id, commande.quantite, composants);
       if (generation !== requeteEstimationRef.current) return;
       setEstimationCatalogue({ enCours: false, donnees, erreur: null });
       setPrixRevient(String(donnees.prix_revient_catalogue));
@@ -234,6 +246,32 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         erreur: messageErreurApi(err, t, { repli: t("commandeDetail.erreurCalculPrix") }),
       });
     }
+  };
+
+  const gererChoixProduitCatalogue = (id) => {
+    setProduitCatalogueId(id);
+    setRemarquesLignes({});
+    if (!id) {
+      requeteEstimationRef.current += 1;
+      setComposantsSelectionnes([]);
+      setEstimationCatalogue(null);
+      return;
+    }
+    // Réinitialisation complète au changement de produit : seuls les
+    // composants du produit nouvellement choisi peuvent être retenus.
+    const produit = produitsCatalogue.find((p) => String(p.id) === String(id));
+    const ids = (produit?.composants || []).map((c) => c.id);
+    setComposantsSelectionnes(ids);
+    recalculerEstimationCatalogue(id, ids);
+  };
+
+  const basculerComposant = (idComposant) => {
+    if (!produitCatalogueId) return;
+    const ids = composantsSelectionnes.includes(idComposant)
+      ? composantsSelectionnes.filter((valeur) => valeur !== idComposant)
+      : [...composantsSelectionnes, idComposant];
+    setComposantsSelectionnes(ids);
+    recalculerEstimationCatalogue(produitCatalogueId, ids);
   };
 
   const gererCreationDevis = async (evenement) => {
@@ -257,10 +295,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
         commande: commande.id,
         produit_catalogue: produitCatalogueId || null,
         // RG27 : pour un devis catalogue, le serveur recalcule le prix de
-        // revient depuis la nomenclature — l'envoyer provoquerait un rejet.
+        // revient et la durée depuis la nomenclature et les composants
+        // sélectionnés — les envoyer provoquerait un rejet.
         prix_revient: produitCatalogueId ? undefined : prixRevient || null,
         prix_vente: prixVente,
-        duree_production: dureeProduction,
+        duree_production: produitCatalogueId ? undefined : dureeProduction,
+        composants: produitCatalogueId ? composantsSelectionnes : undefined,
         pluriannuel,
         duree_contrat_annees: pluriannuel ? dureeContratAnnees : null,
         remarques_lignes: remarques.length > 0 ? remarques : undefined,
@@ -301,6 +341,13 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
   };
 
   const donneesEstimation = estimationCatalogue?.donnees;
+  const produitCatalogueChoisi = produitsCatalogue.find(
+    (p) => String(p.id) === String(produitCatalogueId)
+  );
+  // Les composants affichés proviennent du produit sélectionné dans le
+  // catalogue ; aucune saisie libre n'est possible.
+  const composantsProduitChoisi = produitCatalogueChoisi?.composants || [];
+  const dureeProductionCalculee = donneesEstimation?.duree_production;
   // Module 4 (constat C13, décisions Q2/Q3) : la bande RG36 est annoncee des
   // la creation, avant meme que le devis existe — l'Agent SDO ne decouvre plus
   // la plage autorisee a la rejection. Les bornes proviennent de l'estimation
@@ -688,6 +735,37 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                         </MenuItem>
                       ))}
                     </TextField>
+                    {produitCatalogueId && (
+                      <Box sx={{ mt: 0.5 }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                          {t("commandeDetail.labelComposants")}
+                        </Typography>
+                        {composantsProduitChoisi.length === 0 ? (
+                          <Alert severity="warning" sx={{ mt: 0.5 }}>
+                            {t("commandeDetail.erreurAucunComposant")}
+                          </Alert>
+                        ) : (
+                          <Box sx={{ display: "flex", flexDirection: "column", mt: 0.5 }}>
+                            {composantsProduitChoisi.map((composant) => (
+                              <FormControlLabel
+                                key={composant.id}
+                                control={
+                                  <Checkbox
+                                    checked={composantsSelectionnes.includes(composant.id)}
+                                    onChange={() => basculerComposant(composant.id)}
+                                    disabled={Boolean(estimationCatalogue?.enCours)}
+                                  />
+                                }
+                                label={t("commandeDetail.composantLabel", {
+                                  ordre: composant.ordre,
+                                  designation: composant.designation,
+                                })}
+                              />
+                            ))}
+                          </Box>
+                        )}
+                      </Box>
+                    )}
                     {estimationCatalogue?.enCours && (
                       <Box sx={{ display: "flex", alignItems: "center", gap: 1, my: 1 }}>
                         <CircularProgress size={16} />
@@ -715,6 +793,11 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                             )} Ar`}
                           </Typography>
                         )}
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                          {dureeProductionCalculee > 0
+                            ? t("commandeDetail.dureeCalculee", { jours: dureeProductionCalculee })
+                            : t("commandeDetail.dureeNonDeterminable")}
+                        </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
                           {t("commandeDetail.remarquesParComposant")}
                         </Typography>
@@ -778,15 +861,33 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                     slotProps={{ htmlInput: { min: 0, step: "0.01", max: "9999999999.99" } }}
                   />
                 </Stack>
-                <TextField
-                  label={t("commandeDetail.labelDureeProduction")}
-                  type="number"
-                  value={dureeProduction}
-                  onChange={(e) => setDureeProduction(e.target.value)}
-                  fullWidth
-                  margin="dense"
-                  slotProps={{ htmlInput: { min: 1 } }}
-                />
+                {produitCatalogueId ? (
+                  <TextField
+                    label={t("commandeDetail.labelDureeProduction")}
+                    type="number"
+                    value={dureeProductionCalculee ?? ""}
+                    fullWidth
+                    margin="dense"
+                    slotProps={{ htmlInput: { readOnly: true, min: 0 } }}
+                    helperText={
+                      estimationCatalogue?.enCours
+                        ? t("commandeDetail.calculEnCours")
+                        : (dureeProductionCalculee > 0
+                          ? t("commandeDetail.helperDureeAuto")
+                          : t("commandeDetail.dureeNonDeterminable"))
+                    }
+                  />
+                ) : (
+                  <TextField
+                    label={t("commandeDetail.labelDureeProduction")}
+                    type="number"
+                    value={dureeProduction}
+                    onChange={(e) => setDureeProduction(e.target.value)}
+                    fullWidth
+                    margin="dense"
+                    slotProps={{ htmlInput: { min: 1 } }}
+                  />
+                )}
 
                 <FormControlLabel
                   sx={{ mt: 1 }}
@@ -1034,12 +1135,12 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   </>
                 )}
 
-                {estimation && (
+                <Divider sx={{ my: 1.5 }} />
+                <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                  {t("commandeDetail.estimationIA")}
+                </Typography>
+                {estimation ? (
                   <>
-                    <Divider sx={{ my: 1.5 }} />
-                    <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                      {t("commandeDetail.estimationIA")}
-                    </Typography>
                     <LigneInfo libelle={t("devisDetail.prixPredit")} valeur={`${formaterNombre(estimation.prix_predit, locale)} Ar`} />
                     <LigneInfo libelle={t("devisDetail.dureePredite")} valeur={`${estimation.duree_predite} ${t("devisDetail.jours")}`} />
                     <LigneInfo libelle={t("commandeDetail.versionModele")} valeur={estimation.version_modele} />
@@ -1053,6 +1154,10 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                       valeur={formaterDateHeure(estimation.date_estimation, locale)}
                     />
                   </>
+                ) : (
+                  <Alert severity="info" sx={{ my: 1 }}>
+                    {t("commandeDetail.estimationIAAbsente")}
+                  </Alert>
                 )}
 
                 {/* RG33 : options de personnalisation */}
@@ -1190,19 +1295,23 @@ export default function CommandeDetailContent({ commandeId, onClose, onDossierCr
                   >
                     {t("commandeDetail.ouvrirFicheDevis")}
                   </Button>
-                  {estimation?.id && (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      onClick={() => {
-                        onClose?.();
-                        navigate(`/estimations/${estimation.id}`);
-                      }}
-                      sx={{ textTransform: "none" }}
-                    >
-                      {t("commandeDetail.ouvrirEstimation")}
-                    </Button>
-                  )}
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      onClose?.();
+                      navigate(
+                        estimation?.id
+                          ? `/estimations/${estimation.id}`
+                          : `/estimations?commande=${commande.id}`
+                      );
+                    }}
+                    sx={{ textTransform: "none" }}
+                  >
+                    {estimation?.id
+                      ? t("commandeDetail.ouvrirEstimation")
+                      : t("commandeDetail.ouvrirEstimationsCommande")}
+                  </Button>
                 </Stack>
                 )}
 

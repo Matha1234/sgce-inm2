@@ -15,6 +15,7 @@ class EstimationIA(models.Model):
     class Methode(models.TextChoices):
         XGBOOST = "XGBOOST", "XGBoost"
         HEURISTIQUE = "HEURISTIQUE", "Heuristique"
+        CATALOGUE = "CATALOGUE", "Catalogue"
 
     devis = models.OneToOneField(Devis, on_delete=models.CASCADE, related_name="estimation_ia")
     prix_predit = models.DecimalField(max_digits=12, decimal_places=2)
@@ -28,7 +29,10 @@ class EstimationIA(models.Model):
     )
     methode = models.CharField(
         max_length=15, choices=Methode.choices, default=Methode.HEURISTIQUE,
-        help_text="Methode utilisee pour l'estimation (XGBoost ou heuristique).",
+        help_text=(
+            "Methode utilisee pour l'estimation (XGBoost, heuristique ou "
+            "calcul deterministe du catalogue)."
+        ),
     )
     score_confiance = models.DecimalField(
         max_digits=5, decimal_places=2, null=True, blank=True,

@@ -119,7 +119,6 @@ class _ChiffragePhaseBMixin:
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": prix_vente,
-                "duree_production": 2,
             },
             format="json",
         )

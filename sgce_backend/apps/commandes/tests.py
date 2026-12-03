@@ -77,7 +77,6 @@ class DevisInstancieCatalogueApiTests(TestCase):
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": "400.00",
-                "duree_production": 2,
             },
             format="json",
         )
@@ -93,7 +92,6 @@ class DevisInstancieCatalogueApiTests(TestCase):
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": "400.00",
-                "duree_production": 2,
             },
             format="json",
         )
@@ -114,7 +112,6 @@ class DevisInstancieCatalogueApiTests(TestCase):
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": "400.00",
-                "duree_production": 2,
                 "remarques_lignes": [
                     {"composant": composant.id, "remarque": "Papier recyclé à la demande du client"},
                 ],
@@ -136,7 +133,6 @@ class DevisInstancieCatalogueApiTests(TestCase):
                 "produit_catalogue": self.produit.id,
                 "prix_revient": "999.00",
                 "prix_vente": "500.00",
-                "duree_production": 2,
             },
             format="json",
         )
@@ -278,7 +274,6 @@ class ValidationDevisGenereDossierAutomatiquementApiTests(TestCase):
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": "800.00",
-                "duree_production": 2,
             },
             format="json",
         )
@@ -573,7 +568,6 @@ class AnnulationCommandeEtClotureDossierApiTests(TestCase):
                 "commande": commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": "800.00",
-                "duree_production": 2,
             },
             format="json",
         )
@@ -1211,7 +1205,6 @@ class PrixVenteBornesMargeApiTests(TestCase):
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": prix_vente,
-                "duree_production": 2,
             },
             format="json",
         )
@@ -1391,7 +1384,6 @@ class _DevisCataloguePretALeValidationMixin:
                 "commande": self.commande.id,
                 "produit_catalogue": self.produit.id,
                 "prix_vente": str(prix_vente),
-                "duree_production": 2,
             },
             format="json",
         )

@@ -16,9 +16,9 @@ import { useSelector } from "react-redux";
 
 import {
   creerComposant, creerFamille, creerLigneMatiere, creerLigneOperation,
-  creerPosteDeCharge, creerProduit, listerFamilles, listerPostesDeCharge,
-  listerProduits, modifierPosteDeCharge, modifierProduit, recupererProduit,
-  supprimerComposant, supprimerFamille, supprimerLigneMatiere,
+  creerPosteDeCharge, creerProduit, listerFamilles, listerOperationsDisponibles,
+  listerPostesDeCharge, listerProduits, modifierPosteDeCharge, modifierProduit,
+  recupererProduit, supprimerComposant, supprimerFamille, supprimerLigneMatiere,
   supprimerLigneOperation, supprimerProduit,
 } from "../api/catalogueApi";
 import { listerArticles } from "../api/commandesApi";
@@ -31,6 +31,7 @@ import { useLangue } from "../i18n/LangueProvider";
 import { formaterDate, formaterNombre } from "../i18n/formatters";
 import { estAdmin as roleEstAdmin } from "../utils/permissions";
 import { erreursParChamp, messageErreurApi } from "../utils/erreursApi";
+import { valeursOperationDepuisCatalogue } from "../utils/catalogue";
 
 // Libellés français de référence du catalogue : ils ne servent plus que de
 // repli quand un code n'est pas encore traduit dans le dictionnaire (tRef).
@@ -90,12 +91,13 @@ export default function CataloguePage() {
   const [actualisation, setActualisation] = useState(false);
   const [erreur, setErreur] = useState("");
   const [erreursChargement, setErreursChargement] = useState({
-    familles: "", produits: "", articles: "", postes: "",
+    familles: "", produits: "", articles: "", postes: "", operations: "",
   });
   const [familles, setFamilles] = useState([]);
   const [produits, setProduits] = useState([]);
   const [articles, setArticles] = useState([]);
   const [postesDeCharge, setPostesDeCharge] = useState([]);
+  const [operationsDisponibles, setOperationsDisponibles] = useState([]);
 
   const [produitSelectionne, setProduitSelectionne] = useState(null);
   const [produitDemandeId, setProduitDemandeId] = useState(null);
@@ -159,7 +161,7 @@ export default function CataloguePage() {
     chargementEnCoursRef.current = true;
     if (!initial && catalogueChargeRef.current) setActualisation(true);
     else setChargement(true);
-    setErreursChargement({ familles: "", produits: "", articles: "", postes: "" });
+    setErreursChargement({ familles: "", produits: "", articles: "", postes: "", operations: "" });
 
     try {
       const resultats = await Promise.allSettled([
@@ -167,15 +169,18 @@ export default function CataloguePage() {
         listerProduits(),
         ...(estAdmin ? [listerArticles()] : [Promise.resolve([])]),
         listerPostesDeCharge(),
+        listerOperationsDisponibles(),
       ]);
       if (generation !== requeteChargementRef.current) return;
 
-      const [f, p, a, postes] = resultats;
+      const [f, p, a, postes, operations] = resultats;
       if (f.status === "fulfilled") setFamilles(normaliser(f.value));
       if (p.status === "fulfilled") setProduits(normaliser(p.value));
       if (a.status === "fulfilled") setArticles(normaliser(a.value));
       else if (!estAdmin) setArticles([]);
       if (postes.status === "fulfilled") setPostesDeCharge(normaliser(postes.value));
+      if (operations.status === "fulfilled") setOperationsDisponibles(normaliser(operations.value));
+      else setOperationsDisponibles([]);
 
       const messageSection = (resultat, cle) => resultat.status === "rejected"
         ? messageErreurApi(resultat.reason, traductionRef.current, { repli: traductionRef.current(cle) })
@@ -185,6 +190,7 @@ export default function CataloguePage() {
         produits: messageSection(p, "catalogue.erreurChargement"),
         articles: messageSection(a, "catalogue.erreurChargementArticles"),
         postes: messageSection(postes, "catalogue.erreurChargement"),
+        operations: messageSection(operations, "catalogue.erreurChargementOperations"),
       });
       catalogueChargeRef.current = true;
     } finally {
@@ -478,6 +484,22 @@ export default function CataloguePage() {
         }));
       }
     });
+  };
+
+  const choisirOperation = (composantId, libelle) => {
+    const operation = valeursOperationDepuisCatalogue(operationsDisponibles, libelle);
+    setNouvelleLigneOperation((s) => ({
+      ...s,
+      [composantId]: {
+        ...s[composantId],
+        libelle,
+        // Préremplissage depuis la ligne de catalogue la plus récente :
+        // l'administrateur part d'une opération réelle, sans libellé inventé.
+        poste: operation?.poste ?? "",
+        temps_unitaire: operation?.temps_unitaire ?? "",
+        type_charge: operation?.type_charge ?? s[composantId]?.type_charge ?? "VARIABLE",
+      },
+    }));
   };
 
   const gererAjoutLigneOperation = async (composantId) => {
@@ -1171,13 +1193,23 @@ export default function CataloguePage() {
                         {estAdmin && (
                           <Stack spacing={1} sx={{ p: 1.5, bgcolor: "grey.50", borderRadius: 1.5, border: "1px dashed", borderColor: "divider" }}>
                             <TextField
-                              size="small" fullWidth required label={t("catalogue.labelLibelle")}
+                              select size="small" fullWidth required label={t("catalogue.labelLibelle")}
                               value={nouvelleLigneOperation[composant.id]?.libelle ?? ""}
                               error={Boolean(erreursOperation[composant.id]?.libelle)}
-                              helperText={erreursOperation[composant.id]?.libelle}
-                              slotProps={{ htmlInput: { maxLength: 60 } }}
-                              onChange={(e) => setNouvelleLigneOperation((s) => ({ ...s, [composant.id]: { ...s[composant.id], libelle: e.target.value } }))}
-                            />
+                              helperText={erreursOperation[composant.id]?.libelle
+                                || erreursChargement.operations
+                                || (operationsDisponibles.length === 0
+                                  ? t("catalogue.aucuneOperationDisponible")
+                                  : t("catalogue.choisirOperation"))}
+                              disabled={Boolean(mutations.operation) || operationsDisponibles.length === 0}
+                              onChange={(e) => choisirOperation(composant.id, e.target.value)}
+                            >
+                              {operationsDisponibles.map((operation) => (
+                                <MenuItem key={operation.libelle} value={operation.libelle}>
+                                  {operation.libelle}
+                                </MenuItem>
+                              ))}
+                            </TextField>
                             <Stack direction="row" spacing={1}>
                               <TextField
                                 select size="small" required label={t("catalogue.labelPoste")} fullWidth
